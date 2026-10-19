@@ -45,3 +45,19 @@ def test_dry_run_prints_hours(capsys):
     assert nhpp.main(["--dry-run", "--hours", "3", "--compress", "3"]) == 0
     out = capsys.readouterr().out
     assert "hour  0:" in out and "hour  2:" in out
+
+
+def test_workload_meta_written_into_run_dir(tmp_path, monkeypatch):
+    import json
+
+    monkeypatch.setenv("PAI_RUN_DIR", str(tmp_path))
+    monkeypatch.setenv("PAI_RUN_ID", "demo")
+    args = nhpp.build_parser().parse_args(["--model", "qwen7b", "--hours", "24", "--compress", "12"])
+    path = nhpp.write_workload_meta(args, 123, tmp_path / "workload" / "log.jsonl")
+    meta = json.loads(path.read_text())
+    assert meta["workload"] == "nhpp-load" and meta["type"] == "inference"
+    assert meta["model"] == "qwen7b" and meta["profile"] == "sinusoid"
+    assert meta["experiment_hours"] == 24 and meta["wall_hours"] == 2 and meta["compress"] == 12
+    assert meta["n_requests_planned"] == 123 and meta["run_id"] == "demo"
+    monkeypatch.delenv("PAI_RUN_DIR")
+    assert nhpp.write_workload_meta(args, 1, tmp_path / "x.jsonl") is None

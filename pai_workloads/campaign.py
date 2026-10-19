@@ -1,0 +1,283 @@
+#!/usr/bin/env python3
+"""Run a list of measured runs back to back: `pai-campaign run campaign.yaml`.
+
+A campaign file names the runs that make up a dataset slice, each one a
+`pai hardware` invocation with its config, name and bracketed workload, plus
+the inference servers some of them need. The runner starts a server when a
+run needs it (and stops it when the next run needs another or none), waits
+for it to answer, runs `pai hardware ... -- <workload>` (which blocks until
+the run is archived), logs the outcome, idles for the cooldown, and carries
+on after a failure. Rerunning the same file skips runs that already
+succeeded, so a campaign can be resumed after a reboot.
+
+    pai-campaign run campaigns/gamma2-week1.yaml            # go
+    pai-campaign run campaigns/gamma2-week1.yaml --dry-run  # print the plan
+    pai-campaign run ... --only g2_idle_1h,g2_nhpp_qwen7b_sin24 --rerun
+
+Campaign file (YAML, or JSON with the same shape):
+
+    pipeline: /opt/pai/paihardware-gamma2   # where `pai` and configs/ live
+    gpu_index: 1                             # CUDA_VISIBLE_DEVICES for servers and workloads
+    cooldown_sec: 600                        # idle gap after each run
+    servers:
+      qwen7b:
+        command: vllm serve Qwen/Qwen2.5-7B-Instruct --dtype half --max-model-len 4096 --port 8001
+        url: http://127.0.0.1:8001/v1
+        ready_timeout_sec: 900
+    runs:
+      - name: g2_idle_1h
+        config: long-run.yaml
+        workload: sleep 3600
+      - name: g2_nhpp_qwen7b_sin24
+        config: long-run.yaml
+        server: qwen7b
+        workload: nhpp-load --url {server.url} --model Qwen/Qwen2.5-7B-Instruct --hours 24
+
+Standard library only (PyYAML is used when installed; JSON always works).
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import os
+import shlex
+import signal
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+
+# --------------------------------------------------------------------------- campaign file
+
+def load_campaign(path: Path) -> dict:
+    text = path.read_text(encoding="utf-8")
+    if path.suffix.lower() == ".json":
+        data = json.loads(text)
+    else:
+        try:
+            import yaml  # type: ignore
+        except ImportError:
+            try:
+                data = json.loads(text)
+            except ValueError:
+                sys.exit(f"{path}: PyYAML is not installed; write the campaign as JSON or `pip install pyyaml`")
+        else:
+            data = yaml.safe_load(text)
+    if not isinstance(data, dict) or not isinstance(data.get("runs"), list) or not data["runs"]:
+        sys.exit(f"{path}: needs a top-level 'runs' list")
+    data.setdefault("servers", {})
+    data.setdefault("cooldown_sec", 0)
+    data.setdefault("pipeline", ".")
+    seen = set()
+    for i, run in enumerate(data["runs"]):
+        for key in ("name", "workload"):
+            if not run.get(key):
+                sys.exit(f"{path}: runs[{i}] needs '{key}'")
+        if run["name"] in seen:
+            sys.exit(f"{path}: duplicate run name {run['name']!r}")
+        seen.add(run["name"])
+        if run.get("server") and run["server"] not in data["servers"]:
+            sys.exit(f"{path}: run {run['name']!r} uses unknown server {run['server']!r}")
+    return data
+
+
+def expand_workload(run: dict, server: dict | None) -> list[str]:
+    """`{server.url}`-style placeholders, then shell-split."""
+    text = str(run["workload"])
+    if server:
+        for key, value in server.items():
+            text = text.replace("{server.%s}" % key, str(value))
+    return shlex.split(text)
+
+
+def pai_command(campaign: dict, run: dict, workload: list[str]) -> list[str]:
+    cmd = ["pai", "hardware", "--name", run["name"]]
+    if run.get("config"):
+        cmd += ["--config", str(Path(campaign["pipeline"]) / "configs" / run["config"])]
+    if run.get("test"):
+        cmd.append("--test")
+    if run.get("operator"):
+        cmd += ["--operator", run["operator"]]
+    return cmd + ["--"] + workload
+
+
+# --------------------------------------------------------------------------- servers
+
+class Server:
+    def __init__(self, name: str, spec: dict, env: dict):
+        self.name, self.spec, self.env = name, spec, env
+        self.proc: subprocess.Popen | None = None
+        self.log_path: Path | None = None
+
+    def is_ready(self) -> bool:
+        url = self.spec.get("health") or self.spec["url"].rstrip("/") + "/models"
+        try:
+            with urllib.request.urlopen(url, timeout=5) as resp:
+                return 200 <= resp.status < 300
+        except (urllib.error.URLError, OSError, ValueError):
+            return False
+
+    def start(self, log_dir: Path) -> None:
+        if self.is_ready():
+            print(f"[campaign] server {self.name} already answering at {self.spec['url']}")
+            return
+        log_dir.mkdir(parents=True, exist_ok=True)
+        self.log_path = log_dir / f"server_{self.name}_{dt.datetime.now():%Y%m%d_%H%M%S}.log"
+        print(f"[campaign] starting server {self.name}: {self.spec['command']}  (log: {self.log_path})")
+        self.proc = subprocess.Popen(shlex.split(self.spec["command"]), env=self.env,
+                                     stdout=open(self.log_path, "ab"), stderr=subprocess.STDOUT,
+                                     start_new_session=True)
+        deadline = time.time() + float(self.spec.get("ready_timeout_sec", 900))
+        while time.time() < deadline:
+            if self.proc.poll() is not None:
+                raise RuntimeError(f"server {self.name} exited with {self.proc.returncode}; see {self.log_path}")
+            if self.is_ready():
+                print(f"[campaign] server {self.name} ready")
+                return
+            time.sleep(5)
+        self.stop()
+        raise RuntimeError(f"server {self.name} not ready after {self.spec.get('ready_timeout_sec', 900)} s")
+
+    def stop(self) -> None:
+        if self.proc is None or self.proc.poll() is not None:
+            self.proc = None
+            return
+        print(f"[campaign] stopping server {self.name}")
+        os.killpg(self.proc.pid, signal.SIGTERM)
+        try:
+            self.proc.wait(timeout=60)
+        except subprocess.TimeoutExpired:
+            os.killpg(self.proc.pid, signal.SIGKILL)
+            self.proc.wait()
+        self.proc = None
+
+
+# --------------------------------------------------------------------------- runner
+
+def read_log(log_path: Path) -> dict[str, dict]:
+    done: dict[str, dict] = {}
+    if log_path.exists():
+        for line in log_path.read_text().splitlines():
+            try:
+                rec = json.loads(line)
+            except ValueError:
+                continue
+            if "name" in rec:
+                done[rec["name"]] = rec
+    return done
+
+
+def run_one(campaign: dict, run: dict, env: dict, log) -> dict:
+    server_spec = campaign["servers"].get(run.get("server")) if run.get("server") else None
+    workload = expand_workload(run, server_spec)
+    cmd = pai_command(campaign, run, workload)
+    rec = {"name": run["name"], "started": dt.datetime.now(dt.timezone.utc).isoformat(), "command": cmd}
+    print(f"[campaign] >>> {run['name']}: {' '.join(shlex.quote(c) for c in cmd)}")
+    run_dir = None
+    try:
+        proc = subprocess.Popen(cmd, cwd=campaign["pipeline"], env=env,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            sys.stdout.write(line)
+            if line.startswith("[INFO] Run directory:"):
+                run_dir = line.split(":", 1)[1].strip()
+        code = proc.wait()
+    except FileNotFoundError:
+        code = 127
+        print("[campaign] `pai` not found on PATH")
+    rec.update(ended=dt.datetime.now(dt.timezone.utc).isoformat(), exit=code, run_dir=run_dir)
+    log.write(json.dumps(rec) + "\n")
+    log.flush()
+    print(f"[campaign] <<< {run['name']} exit {code}" + (f"  ({run_dir})" if run_dir else ""))
+    return rec
+
+
+def cmd_run(args) -> int:
+    path = Path(args.campaign).resolve()
+    campaign = load_campaign(path)
+    campaign["pipeline"] = str(Path(campaign["pipeline"]).expanduser().resolve())
+    log_path = path.with_name(path.stem + ".log.jsonl")
+    done = read_log(log_path)
+    only = set(args.only.split(",")) if args.only else None
+    plan = []
+    for run in campaign["runs"]:
+        if only and run["name"] not in only:
+            continue
+        prev = done.get(run["name"])
+        if prev and prev.get("exit") == 0 and not args.rerun:
+            print(f"[campaign] skip {run['name']}: completed {prev.get('ended', '')[:19]} ({prev.get('run_dir')})")
+            continue
+        plan.append(run)
+    if not plan:
+        print("[campaign] nothing to do")
+        return 0
+
+    env = dict(os.environ)
+    if campaign.get("gpu_index") is not None:
+        env["CUDA_VISIBLE_DEVICES"] = str(campaign["gpu_index"])
+    if args.dry_run:
+        for run in plan:
+            server_spec = campaign["servers"].get(run.get("server")) if run.get("server") else None
+            cmd = pai_command(campaign, run, expand_workload(run, server_spec))
+            print(f"  {run['name']:32s} server={run.get('server') or '-':10s} "
+                  + " ".join(shlex.quote(c) for c in cmd))
+        print(f"[campaign] {len(plan)} run(s); cooldown {campaign['cooldown_sec']} s; "
+              f"CUDA_VISIBLE_DEVICES={env.get('CUDA_VISIBLE_DEVICES', '(unset)')}; log {log_path}")
+        return 0
+
+    servers = {name: Server(name, spec, env) for name, spec in campaign["servers"].items()}
+    current: Server | None = None
+    failures = 0
+    with open(log_path, "a") as log:
+        try:
+            for i, run in enumerate(plan):
+                wanted = servers.get(run["server"]) if run.get("server") else None
+                if current is not None and current is not wanted:
+                    current.stop()
+                    current = None
+                if wanted is not None and current is None:
+                    try:
+                        wanted.start(path.parent / "logs")
+                    except RuntimeError as exc:
+                        print(f"[campaign] {exc}; skipping {run['name']}")
+                        log.write(json.dumps({"name": run["name"], "exit": -1, "error": str(exc),
+                                              "ended": dt.datetime.now(dt.timezone.utc).isoformat()}) + "\n")
+                        failures += 1
+                        continue
+                    current = wanted
+                rec = run_one(campaign, run, env, log)
+                if rec["exit"] != 0:
+                    failures += 1
+                if i < len(plan) - 1 and campaign["cooldown_sec"]:
+                    print(f"[campaign] cooldown {campaign['cooldown_sec']} s")
+                    time.sleep(float(campaign["cooldown_sec"]))
+        except KeyboardInterrupt:
+            print("\n[campaign] interrupted; the current run was asked to stop. Rerun to resume.")
+            failures += 1
+        finally:
+            if current is not None:
+                current.stop()
+    print(f"[campaign] done: {len(plan) - failures}/{len(plan)} succeeded; log {log_path}")
+    return 0 if failures == 0 else 2
+
+
+def main(argv=None) -> int:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="cmd", required=True)
+    r = sub.add_parser("run", help="run (or resume) a campaign")
+    r.add_argument("campaign", help="campaign .yaml/.json")
+    r.add_argument("--dry-run", action="store_true", help="print the plan, run nothing")
+    r.add_argument("--only", help="comma-separated run names to include")
+    r.add_argument("--rerun", action="store_true", help="redo runs that already succeeded")
+    r.set_defaults(func=cmd_run)
+    args = p.parse_args(argv)
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

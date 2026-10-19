@@ -15,7 +15,8 @@ the power data.
 
 ## Install
 
-Standard library only, so any Python 3.9+ works:
+Standard library plus PyYAML (for campaign files); `burn` additionally needs
+torch at run time. Any Python 3.9+:
 
 ```bash
 git clone https://github.com/IanMwai/pai-workloads.git
@@ -64,6 +65,48 @@ pai hardware --name day_inference -- nhpp-load \
 
 Start with a short `--hours 1 --compress 1 --peak-rate 1` run to check the
 server keeps up before committing to a full day.
+
+## `burn`: characterization load
+
+Synthetic full load in three patterns (`step` on/off cycles, `sustained`,
+random `burst`s) for calibrating the shunt channels against nvidia-smi,
+estimating the PCIe-slot share of the power and seeing the thermal response.
+Measured with the default 10 kHz config. Needs a Python with torch, so on
+gamma2 it is run through the vLLM venv:
+
+```bash
+pai hardware --name g2_burn_step_5x60 -- /opt/vllm/bin/python -m pai_workloads.burn --pattern step --cycles 5
+```
+
+It writes `workload/meta.json` and `workload/burn_phases.jsonl`, the exact
+on/off times of the load.
+
+## `pai-campaign`: a dataset slice as one command
+
+A campaign file lists the runs that make up a slice of the dataset (name,
+config, workload, and the inference server a run needs). The runner starts
+and stops servers as needed, calls `pai hardware` for each run (which
+blocks until the run is archived), idles for a cooldown between runs, logs
+every outcome to `<campaign>.log.jsonl`, carries on after a failure, and
+skips already-successful runs when rerun, so a campaign survives a reboot.
+
+```bash
+pai-campaign run campaigns/gamma2-week1.yaml --dry-run      # the plan
+nohup pai-campaign run campaigns/gamma2-week1.yaml > campaigns/gamma2-week1.out 2>&1 &
+tail -f campaigns/gamma2-week1.out
+```
+
+`campaigns/gamma2-week1.yaml` is the first slice: idle baseline, three
+`burn` patterns at 10 kHz, the diurnal sinusoid at 1, 6 and 24 h of real
+time, and one real day from the Azure conversation trace. The Azure traces
+live in Microsoft's `AzurePublicDataset` repository on GitHub under
+`data/`; download `AzureLLMInferenceTrace_conv.csv` (and `_code.csv`) into
+`/srv/pai/traces/` on gamma2 before that run comes up, or it is logged as
+failed and the campaign moves on.
+
+Naming: `<machine>_<workload>_<model>_<profile>[_<length>]`, lower case, no
+spaces, so a run is identifiable in `pai runs list` and in the archive
+before anyone opens its manifest.
 
 ## Adding a workload
 

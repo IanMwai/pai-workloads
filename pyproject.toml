@@ -7,13 +7,15 @@ name = "pai-workloads"
 version = "0.1.0"
 description = "GPU workloads to measure under the PAI hardware power pipeline"
 requires-python = ">=3.9"
-dependencies = []
+dependencies = ["pyyaml"]
 
 [project.optional-dependencies]
 dev = ["pytest"]
 
 [project.scripts]
 nhpp-load = "pai_workloads.nhpp_load:main"
+pai-campaign = "pai_workloads.campaign:main"
+burn = "pai_workloads.burn:main"
 
 [tool.setuptools]
 packages = ["pai_workloads"]

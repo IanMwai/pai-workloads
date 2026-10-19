@@ -1,0 +1,49 @@
+# First dataset slice on gamma2: one GPU (nvidia-smi index 1 = GPU2 on the
+# DAQ), real-time profiles, archived automatically by the sweep timer.
+#
+#   pai-campaign run campaigns/gamma2-week1.yaml --dry-run
+#   nohup pai-campaign run campaigns/gamma2-week1.yaml > campaigns/gamma2-week1.out 2>&1 &
+#
+# Characterization runs use the default 10 kHz config; everything longer than
+# ~1 h uses long-run.yaml (1 kHz, gzipped chunks). Names: <machine>_<workload>_<model>_<profile>.
+pipeline: /opt/pai/paihardware-gamma2
+gpu_index: 1
+cooldown_sec: 600
+
+servers:
+  qwen7b:
+    command: vllm serve Qwen/Qwen2.5-7B-Instruct --dtype half --max-model-len 4096 --port 8001
+    url: http://127.0.0.1:8001/v1
+    ready_timeout_sec: 900
+
+runs:
+  # --- baselines and characterization (10 kHz) -------------------------------
+  - name: g2_idle_1h
+    config: long-run.yaml
+    workload: sleep 3600
+  - name: g2_burn_step_5x60
+    workload: /opt/vllm/bin/python -m pai_workloads.burn --pattern step --hold 60 --gap 60 --cycles 5
+  - name: g2_burn_sustained_15m
+    workload: /opt/vllm/bin/python -m pai_workloads.burn --pattern sustained --minutes 15
+  - name: g2_burn_burst_30x5
+    workload: /opt/vllm/bin/python -m pai_workloads.burn --pattern burst --hold 5 --gap 30 --cycles 30
+
+  # --- inference, real time, diurnal sinusoid at three lengths -----------------
+  - name: g2_nhpp_qwen7b_sin_1h
+    config: long-run.yaml
+    server: qwen7b
+    workload: nhpp-load --url {server.url} --model Qwen/Qwen2.5-7B-Instruct --hours 1 --peak-rate 1 --base-rate 0.1
+  - name: g2_nhpp_qwen7b_sin_6h
+    config: long-run.yaml
+    server: qwen7b
+    workload: nhpp-load --url {server.url} --model Qwen/Qwen2.5-7B-Instruct --hours 6 --peak-rate 1 --base-rate 0.1
+  - name: g2_nhpp_qwen7b_sin_24h
+    config: long-run.yaml
+    server: qwen7b
+    workload: nhpp-load --url {server.url} --model Qwen/Qwen2.5-7B-Instruct --hours 24 --peak-rate 1 --base-rate 0.1
+
+  # --- inference, one real day from the Azure traces (download first, see README) --
+  - name: g2_nhpp_qwen7b_azure_conv_d1
+    config: long-run.yaml
+    server: qwen7b
+    workload: nhpp-load --url {server.url} --model Qwen/Qwen2.5-7B-Instruct --trace /srv/pai/traces/AzureLLMInferenceTrace_conv.csv --day 1 --rate-scale 0.05

@@ -176,6 +176,7 @@ async def run(args, lam, tokens, arrivals: list[float]) -> int:
     stats = {"ok": 0, "err": 0}
     log_path = args.log or default_log_path()
     log_path.parent.mkdir(parents=True, exist_ok=True)
+    write_workload_meta(args, len(arrivals), log_path)
     with open(log_path, "w") as log:
         header = {"config": {k: (str(v) if isinstance(v, Path) else v) for k, v in vars(args).items()},
                   "n_arrivals": len(arrivals), "started": dt.datetime.now(dt.timezone.utc).isoformat(),
@@ -204,6 +205,44 @@ def default_log_path() -> Path:
     run_dir = os.environ.get("PAI_RUN_DIR")
     base = Path(run_dir) / "workload" if run_dir else Path.cwd()
     return base / f"nhpp_requests_{stamp}.jsonl"
+
+
+def write_workload_meta(args, n_arrivals: int, log_path: Path) -> Path | None:
+    """<run>/workload/meta.json: how this run should be indexed in the dataset.
+
+    `pai` folds this into the run manifest at finalize. Keys are the shared
+    vocabulary (workload, model, profile, ...); add fields, never rename them.
+    """
+    run_dir = os.environ.get("PAI_RUN_DIR")
+    if not run_dir:
+        return None
+    meta = {
+        "workload": "nhpp-load",
+        "workload_version": "0.1.0",
+        "type": "inference",
+        "model": args.model,
+        "server_url": args.url,
+        "profile": f"trace:{args.trace.name}" if args.trace else "sinusoid",
+        "trace_day": args.day if args.trace else None,
+        "rate_scale": args.rate_scale if args.trace else None,
+        "base_rate_rps": None if args.trace else args.base_rate,
+        "peak_rate_rps": None if args.trace else args.peak_rate,
+        "peak_hour": None if args.trace else args.peak_hour,
+        "experiment_hours": args.hours,
+        "compress": args.compress,
+        "wall_hours": args.hours / args.compress,
+        "prompt_tokens": None if args.trace else args.prompt_tokens,
+        "max_tokens": args.max_tokens,
+        "max_inflight": args.max_inflight,
+        "seed": args.seed,
+        "n_requests_planned": n_arrivals,
+        "request_log": log_path.name,
+        "run_id": os.environ.get("PAI_RUN_ID"),
+    }
+    path = Path(run_dir) / "workload" / "meta.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(meta, indent=2, sort_keys=True))
+    return path
 
 
 # --------------------------------------------------------------------------- main
