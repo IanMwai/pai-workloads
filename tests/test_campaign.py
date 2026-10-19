@@ -1,5 +1,6 @@
 import json
 import os
+import pytest
 from pathlib import Path
 
 from pai_workloads import campaign as c
@@ -66,3 +67,51 @@ def test_log_directory_prefers_env_then_writable_dir(tmp_path, monkeypatch):
     assert c.log_directory(str(tmp_path / "explicit"), camp) == tmp_path / "explicit"
     monkeypatch.delenv("PAI_CAMPAIGN_LOGS")
     assert c.log_directory(None, camp) == tmp_path
+
+
+def test_trace_campaign_uses_distinct_names_and_explicit_replay():
+    from pai_workloads import nhpp_load
+    repo = Path(__file__).resolve().parents[1]
+    camp = c.load_campaign(repo/'campaigns/gamma2-traces.yaml')
+    old_names = {r['name'] for r in c.load_campaign(repo/'campaigns/gamma2-week1.yaml')['runs']}
+    assert camp['preflight_traces'] is True and camp['gpu_index'] == 1
+    assert len(camp['runs']) == 3
+    for run in camp['runs']:
+        assert run['name'] not in old_names
+        command = c.expand_workload(run, camp['servers'][run['server']])
+        args = nhpp_load.build_parser().parse_args(command[1:])
+        assert args.trace_mode == 'replay' and args.day == 1 and args.hours == 24
+        assert args.compress == 1 and args.rate_scale == 1 and args.context_tokens == 4096
+        assert args.require_full_window and args.max_tokens is None
+
+
+def test_campaign_preflight_failure_starts_no_server_or_measurement(tmp_path, monkeypatch, capsys):
+    from types import SimpleNamespace
+    path = _write(tmp_path, [{'name': 'a', 'workload': 'nhpp-load --trace missing.csv'},
+                             {'name': 'b', 'workload': 'nhpp-load --trace also-missing.csv'}])
+    data = json.loads(path.read_text()); data['preflight_traces'] = True
+    path.write_text(json.dumps(data))
+    checks = []
+    def run(cmd, **kwargs):
+        checks.append(cmd)
+        return SimpleNamespace(returncode=2)
+    monkeypatch.setattr(c.subprocess, 'run', run)
+    monkeypatch.setattr(c.subprocess, 'Popen', lambda *a, **k: pytest.fail('started measurement'))
+    monkeypatch.setattr(c.Server, 'start', lambda *a, **k: pytest.fail('started server'))
+    assert c.main(['run', str(path)]) == 2
+    assert len(checks) == 1 and '--dry-run' in checks[0] and '--require-full-window' in checks[0]
+    assert 'no measurements started' in capsys.readouterr().out
+    assert not path.with_name('camp.log.jsonl').exists()
+
+
+def test_campaign_dry_run_preflights_all_selected_traces(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    path = _write(tmp_path, [{'name': 'a', 'workload': 'nhpp-load --trace a.csv'},
+                             {'name': 'b', 'workload': 'nhpp-load --trace b.csv'}])
+    data = json.loads(path.read_text()); data['preflight_traces'] = True
+    path.write_text(json.dumps(data))
+    checks = []
+    monkeypatch.setattr(c.subprocess, 'run', lambda cmd, **kw: (checks.append(cmd) or SimpleNamespace(returncode=0)))
+    monkeypatch.setattr(c.subprocess, 'Popen', lambda *a, **k: pytest.fail('started measurement'))
+    assert c.main(['run', str(path), '--dry-run']) == 0
+    assert len(checks) == 2

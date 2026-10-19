@@ -38,7 +38,7 @@ runs:
     server: qwen7b
     workload: nhpp-load --url {server.url} --model Qwen/Qwen2.5-7B-Instruct --hours 24 --peak-rate 1 --base-rate 0.1
 
-  # --- inference, one real day from the Azure traces (download first, see README) --
+  # --- legacy short trace, Poisson-resampled at 5%; day 0 is the first day ---
   - name: g2_nhpp_qwen7b_azure_conv_d1
     server: qwen7b
-    workload: nhpp-load --url {server.url} --model Qwen/Qwen2.5-7B-Instruct --trace /srv/pai/traces/AzureLLMInferenceTrace_conv.csv --day 1 --rate-scale 0.05
+    workload: nhpp-load --url {server.url} --model Qwen/Qwen2.5-7B-Instruct --trace /srv/pai/traces/AzureLLMInferenceTrace_conv.csv --day 0 --rate-scale 0.05 --trace-mode poisson --context-tokens 4096 --max-tokens 128

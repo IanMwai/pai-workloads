@@ -1,118 +1,280 @@
-# pai-workloads
+# GPU Workloads for Power Measurements
 
-Workloads to run on a GPU while the PAI hardware pipeline measures it. The
-pipeline (`paihardware` on the 3.102 machine, `paihardware-gamma2` on gamma2)
-owns acquisition, the dashboard and archiving; this repo only owns what the
-GPU is doing while it is being measured. Any workload is run as
-
-```bash
-pai hardware --name <run name> -- <workload command>
-```
-
-`pai` exports `PAI_RUN_DIR` and `PAI_RUN_ID` to the command, so a workload
-that writes its logs under `$PAI_RUN_DIR/workload/` gets them archived with
-the power data.
-
-## Install
-
-Standard library plus PyYAML (for campaign files); `burn` additionally needs
-torch at run time. Any Python 3.9+:
+Use this project to give a GPU work to do while `pai` measures its power.
+It includes synthetic load, inference requests that follow a daily pattern,
+and requests scheduled from production traces. The measurement pipeline
+handles acquisition and archiving; this repo controls the workload.
 
 ```bash
-git clone https://github.com/IanMwai/pai-workloads.git
-cd pai-workloads
-python3 -m venv .venv && .venv/bin/pip install -e .[dev]   # gives `nhpp-load`
+pai hardware --name <run_name> -- <workload_command>
 ```
 
-or run the scripts directly with `python3 pai_workloads/<name>.py`.
+`pai` gives the workload `PAI_RUN_DIR` and `PAI_RUN_ID`. Request logs and
+`workload/meta.json` written there travel with the power measurement.
 
-## `nhpp-load`: inference under a daily arrival pattern
+## Install or Update
 
-Drives any OpenAI-compatible server (vLLM, TGI, Triton) with requests arriving
-as a nonhomogeneous Poisson process. The rate λ(t) comes from either
-
-* a diurnal sinusoid (`--base-rate` at night, `--peak-rate` at `--peak-hour`), or
-* one day of a real trace (`--trace file.csv --day N`): an Azure LLM inference
-  trace CSV with `TIMESTAMP, ContextTokens, GeneratedTokens`, binned per
-  minute, which also supplies the prompt and output lengths of each request.
-  The traces are in Microsoft's `AzurePublicDataset` repo
-  (`data/AzureLLMInferenceTrace_conv.csv`, `..._code.csv`, and the 2024
-  week-long files).
-
-Arrivals are drawn by Lewis–Shedler thinning and fired on schedule; a busy
-server makes requests queue (bounded by `--max-inflight`), as in production.
-`--compress N` replays the day's shape N times faster, so a 24 h day fits in
-2 h with `--compress 12`. `--dry-run` prints the planned arrivals per hour
-without a server. Prompts are random words (no prefix-cache hits) and
-`ignore_eos` makes the server generate exactly the requested output length.
-
-Each request is one JSON line in the log (planned, sent and done timestamps,
-queueing delay, tokens, latency, status); the first line is a header with the
-configuration and the per-minute rate curve. The default log path is
-`$PAI_RUN_DIR/workload/nhpp_requests_<stamp>.jsonl`.
+Python 3.9 or newer is required. The request generator uses the standard
+library; campaign YAML files need PyYAML. Install in a virtual environment:
 
 ```bash
-# shell 1: a model on the GPU under test (port 8000 is the pai dashboard)
-CUDA_VISIBLE_DEVICES=1 vllm serve Qwen/Qwen2.5-7B-Instruct --dtype half \
-    --max-model-len 4096 --port 8001
-
-# shell 2, in the pipeline repo: a 24 h day replayed in 2 h, as one run
-pai hardware --name day_inference -- nhpp-load \
-    --url http://127.0.0.1:8001/v1 --model Qwen/Qwen2.5-7B-Instruct \
-    --hours 24 --compress 12
-# a real day instead:  ... --trace AzureLLMInferenceTrace_conv.csv --day 2 --compress 12
+python3 -m venv .venv
+.venv/bin/python -m pip install -e '.[dev]'
 ```
 
-Start with a short `--hours 1 --compress 1 --peak-rate 1` run to check the
-server keeps up before committing to a full day.
-
-## `burn`: characterization load
-
-Synthetic full load in three patterns (`step` on/off cycles, `sustained`,
-random `burst`s) for calibrating the shunt channels against nvidia-smi,
-estimating the PCIe-slot share of the power and seeing the thermal response.
-Needs a Python with torch, so on
-gamma2 it is run through the vLLM venv:
+On the shared Gamma 2 installation, use the service account to update:
 
 ```bash
-pai hardware --name g2_burn_step_5x60 -- /opt/vllm/bin/python -m pai_workloads.burn --pattern step --cycles 5
+cd /opt/pai/pai-workloads
+sudo -u pai -H git pull --ff-only
+sudo -u pai -H .venv/bin/python -m pip install -e .
 ```
 
-It writes `workload/meta.json` and `workload/burn_phases.jsonl`, the exact
-on/off times of the load.
-
-## `pai-campaign`: a dataset slice as one command
-
-A campaign file lists the runs that make up a slice of the dataset (name,
-config, workload, and the inference server a run needs). The runner starts
-and stops servers as needed, calls `pai hardware` for each run (which
-blocks until the run is archived), idles for a cooldown between runs, logs
-every outcome to `<campaign>.log.jsonl`, carries on after a failure, and
-skips already-successful runs when rerun, so a campaign survives a reboot.
+The burn workload also needs PyTorch. Gamma 2 runs it in the vLLM environment,
+which needs this package installed too:
 
 ```bash
-pai-campaign run campaigns/gamma2-week1.yaml --dry-run      # the plan
-nohup pai-campaign run campaigns/gamma2-week1.yaml > campaigns/gamma2-week1.out 2>&1 &
-tail -f campaigns/gamma2-week1.out
+sudo /opt/vllm/bin/python -m pip install -e /opt/pai/pai-workloads
 ```
 
-`campaigns/gamma2-week1.yaml` is the first slice: idle baseline, three
-`burn` patterns, the diurnal sinusoid at 1, 6 and 24 h of real time, and one
-real day from the Azure conversation trace, all at the project's 10 kHz. The
-campaign log (`<name>.log.jsonl`, one line per run) and the server logs go to
-`$PAI_CAMPAIGN_LOGS` (a shared folder on gamma2), so anyone can check or
-resume a campaign someone else started. The Azure traces
-live in Microsoft's `AzurePublicDataset` repository on GitHub under
-`data/`; download `AzureLLMInferenceTrace_conv.csv` (and `_code.csv`) into
-`/srv/pai/traces/` on gamma2 before that run comes up, or it is logged as
-failed and the campaign moves on.
+Updating these files does not change a campaign already running in memory.
+Finish or cleanly stop that campaign before switching configurations. The
+commands below do not need a Windows setup change.
 
-Naming: `<machine>_<workload>_<model>_<profile>[_<length>]`, lower case, no
-spaces, so a run is identifiable in `pai runs list` and in the archive
-before anyone opens its manifest.
+## Choose an Inference Workload
 
-## Adding a workload
+Use the sinusoid when you want a controlled daily load. Requests are generated
+by a nonhomogeneous Poisson process, with the rate changing through the day:
 
-One script per workload under `pai_workloads/`, standard library where
-possible, with `--dry-run` or a similar no-hardware mode so it has a test
-under `tests/`. Write anything worth keeping under `$PAI_RUN_DIR/workload/`.
+```bash
+nhpp-load --url http://127.0.0.1:8001/v1 \
+  --model Qwen/Qwen2.5-7B-Instruct \
+  --hours 24 --base-rate 0.1 --peak-rate 1 --dry-run
+```
+
+Remove `--dry-run` to send requests. Synthetic prompts target 256 tokens
+approximately, and outputs default to 128 tokens. `--prompt-tokens` and
+`--max-tokens` change those targets. The default peak hour is 14.
+
+Use a trace when you want the recorded pattern of a production service.
+Azure 2024 conversation/code CSVs and BurstGPT CSVs are supported:
+
+```bash
+nhpp-load --url http://127.0.0.1:8001/v1 \
+  --model Qwen/Qwen2.5-7B-Instruct \
+  --trace /srv/pai/traces/AzureLLMInferenceTrace_conv_1week.csv \
+  --trace-mode replay --day 1 --hours 24 --context-tokens 4096 --dry-run
+```
+
+`--trace-format auto` recognizes the columns. Use `azure` or `burstgpt` to
+require a particular format. Azure uses calendar timestamps; offset-bearing
+timestamps are normalized to UTC, while timestamps without a timezone keep
+the source clock. BurstGPT uses seconds from the first day's midnight and
+is labeled as relative local time. `--day 0` means the first day and
+`--day 1` the second. BurstGPT keeps its original day-zero origin even if the
+first observed request is later.
+
+### Recorded Times or Poisson Resampling
+
+With `--trace-mode replay` (the trace default), each request keeps its
+recorded offset and its own input/output token-length pair. Simultaneous
+requests remain simultaneous in the plan. A busy server can delay actual
+sending; the log records the planned time, actual send time, and queue delay.
+`--max-inflight` limits concurrent HTTP requests and defaults to 64. If traffic
+exceeds capacity, the pending queue grows rather than silently dropping requests.
+
+`--trace-mode poisson` keeps the earlier behavior: count requests in each
+minute, generate new Poisson arrivals at those rates, and independently sample
+recorded token-length pairs. It is a trace-derived synthetic workload, not a
+replay of the original timestamps.
+
+Both modes hold the entire requested window, including leading and trailing
+quiet periods, then wait for outstanding requests to finish. The window starts
+at the selected day's midnight. The short 2023 Azure conversation file only
+has observations around hours 18–19; blank hours mean no observations, not
+proof that the original service was idle. `--require-full-window` rejects a
+file unless its earliest and latest observations bracket the selected window.
+Even a passing span check cannot establish continuous observation coverage.
+
+### Traffic Scaling and Time Compression
+
+Trace runs default to `--rate-scale 1`: use every successful source request
+in the window. This is 100% of the recorded traffic, not 100% GPU utilization.
+
+| Setting | What Changes |
+| --- | --- |
+| `--rate-scale 0.05` | Select each source request with 5% probability. Counts vary with the seed. Empty periods remain empty. |
+| `--rate-scale 1` | Send every source request once, preserving its offset and length pair. |
+| `--rate-scale 2.5` | Send two copies of each request, plus a third with 50% probability, at the same recorded offset. Copies have independent synthetic content. |
+| `--compress 12` | Run a 24-hour experiment in two wall-clock hours. Request counts stay the same; offsets and the observation window shrink by twelve. |
+
+Sampling and replication are reproducible with `--seed`. Fractional scaling
+rules above describe replay; Poisson mode multiplies the per-minute rate
+before generating arrivals. Rates above one create synthetic replicated
+traffic and are labeled that way. No automatic capacity calibration is done.
+A full production trace can overload a single GPU; inspect the plan and test
+a short run before committing to a day.
+
+### Token Lengths and Clipping
+
+Trace runs do not silently cap outputs at 128 tokens. `--max-tokens`, if
+supplied, is an explicit output cap. After that cap, requests that exceed
+`--context-tokens` are reduced proportionally to fit, with at least one input
+and one output token. The campaign uses 4096, matching its vLLM context limit.
+For example, a 6,000-input / 2,000-output pair becomes 3,072 / 1,024.
+
+Before the timed window, trace runs call vLLM's `/tokenize` endpoint to get
+valid model token IDs. They build independent synthetic prompts of the
+submitted length and send them to `/v1/completions` with `ignore_eos`.
+A server without `/tokenize` fails with an explicit error. Sinusoidal runs
+continue to use `/v1/chat/completions` with synthetic text.
+
+These are size-and-arrival experiments on the selected model. They do not
+reproduce the original prompts, original models, sessions, or cache reuse.
+Random synthetic content reduces shared prefixes but does not guarantee zero
+cache hits. Trace token counts also come from the source service's tokenizer;
+matching their counts on Qwen does not reproduce their original semantics.
+
+Every request log retains original and submitted sizes, clipping reasons,
+source data-row index, timestamp, and available source model/session labels.
+Returned server usage is recorded separately. Zero-output rows represent
+recorded failures and are excluded with a count; malformed rows fail with
+the filename and CSV line number rather than being silently skipped.
+
+## Download the Longer Traces
+
+Keep source files unchanged under `/srv/pai/traces/`. The commands use the
+Azure `dataset-llm-2024` release and BurstGPT `v2.0` successful-request file.
+Each planned run records the file's SHA-256 checksum. Keep the source URL
+and release name with the downloaded file for provenance.
+
+- [Azure 2024 description and citation](https://github.com/Azure/AzurePublicDataset/blob/master/AzureLLMInferenceDataset2024.md)
+- [BurstGPT v2.0 release and citation](https://github.com/HPMLL/BurstGPT/releases/tag/v2.0)
+
+On Gamma 2:
+
+```bash
+sudo -u pai mkdir -p /srv/pai/traces
+
+sudo -u pai curl -fL --retry 3 \
+  https://github.com/Azure/AzurePublicDataset/releases/download/dataset-llm-2024/AzureLLMInferenceTrace_conv_1week.csv \
+  -o /srv/pai/traces/AzureLLMInferenceTrace_conv_1week.csv
+
+sudo -u pai curl -fL --retry 3 \
+  https://github.com/Azure/AzurePublicDataset/releases/download/dataset-llm-2024/AzureLLMInferenceTrace_code_1week.csv \
+  -o /srv/pai/traces/AzureLLMInferenceTrace_code_1week.csv
+
+sudo -u pai curl -fL --retry 3 \
+  https://github.com/HPMLL/BurstGPT/releases/download/v2.0/BurstGPT_without_fails_1.csv \
+  -o /srv/pai/traces/BurstGPT_without_fails_1_v2.0.csv
+```
+
+No dataset files are bundled in this repository. The short Azure 2023 file
+used by the older campaign is a separate download; the new trace campaign
+uses the three files above.
+
+## Check Before a Long Collection
+
+First run the offline campaign preflight:
+
+```bash
+cd /opt/pai/pai-workloads
+pai-campaign run campaigns/gamma2-traces.yaml --dry-run
+```
+
+This prints each selected trace's hourly counts, observed span, token
+summaries, expected clipping, and file checksum. It scans every selected
+trace before starting any server or measurement, including on a real launch.
+Day 1 is an interior-day default; preflight refuses files whose observations
+do not span that full calendar window. Check the hourly distribution rather
+than assuming every hour has traffic. A resume checks only unfinished runs;
+use `--rerun --dry-run` if you want to inspect all of them again.
+
+Then test the vLLM server on GPU2 in one shell:
+
+```bash
+CUDA_VISIBLE_DEVICES=1 vllm serve Qwen/Qwen2.5-7B-Instruct \
+  --dtype half --max-model-len 4096 --port 8001
+```
+
+After it says `Application startup complete`, send a short token-ID request
+from another shell. This checks both endpoints the replay uses:
+
+```bash
+/opt/pai/pai-workloads/.venv/bin/python - <<'PY'
+from pai_workloads.nhpp_load import post_json
+base = 'http://127.0.0.1:8001'
+model = 'Qwen/Qwen2.5-7B-Instruct'
+tokens = post_json(base + '/tokenize', {
+    'model': model, 'prompt': 'A short GPU power measurement test.',
+    'add_special_tokens': False,
+}, 30)['tokens']
+result = post_json(base + '/v1/completions', {
+    'model': model, 'prompt': tokens, 'max_tokens': 16,
+    'ignore_eos': True, 'add_special_tokens': False,
+}, 60)
+print(result)
+assert result.get('choices') and not result.get('error')
+assert result['usage']['prompt_tokens'] == len(tokens)
+print('Token-ID request passed')
+PY
+```
+
+Do not start an unattended campaign until the offline preflight and this
+server test pass. Stop the manual server with `Ctrl+C` afterward, so the
+campaign can manage its own server and the idle baseline remains idle.
+
+## Run or Resume a Campaign
+
+`campaigns/gamma2-week1.yaml` keeps the original baseline, burn, and sinusoidal
+runs. Its short Azure example explicitly uses day 0, 5% Poisson resampling,
+and a 128-output-token cap for comparison with the earlier workload.
+
+`campaigns/gamma2-traces.yaml` is separate: Azure 2024 conversation, Azure 2024
+code, and BurstGPT, each over day 1 for 24 hours at full rate, with a ten-minute
+cooldown. All use GPU index 1 (GPU2), Qwen2.5-7B, and distinct run names. The
+new campaign log cannot accidentally skip runs from the week-one campaign.
+
+A campaign starts the model server when required, waits for it to answer,
+and calls `pai hardware` for each workload. It waits for acquisition to finish;
+it does **not** wait for archive verification. Check archive access separately
+with `pai archive status <run>` before a long collection. The runner continues
+after a workload failure and records the exit status. Rerunning the same
+campaign skips names already recorded as successful; a reboot does not
+automatically restart it. Use `--only name1,name2` to select runs and
+`--rerun` only when you intend to repeat completed ones.
+
+After the checks above:
+
+```bash
+mkdir -p "$HOME/.pai/campaigns"
+nohup env PYTHONUNBUFFERED=1 pai-campaign run \
+  /opt/pai/pai-workloads/campaigns/gamma2-traces.yaml \
+  > "$HOME/.pai/campaigns/gamma2-traces.out" 2>&1 < /dev/null &
+tail -f "$HOME/.pai/campaigns/gamma2-traces.out"
+```
+
+`Ctrl+C` exits `tail` without stopping the campaign. Structured campaign and
+server logs go to `--log-dir`, then `$PAI_CAMPAIGN_LOGS` (the shared Gamma 2
+folder), then beside the campaign if writable, otherwise `~/.pai/campaigns/`.
+Request logs go inside each measurement's `workload/` folder. Metadata includes
+the source checksum, format, window, replay mode, scale, counts, clipping
+summary, and seed. Compare planned and actual send times when the server queues.
+
+## Characterization With `burn`
+
+The burn workload uses PyTorch on the GPU selected by `CUDA_VISIBLE_DEVICES`.
+It supports step, sustained, and burst patterns and writes `meta.json` and
+`burn_phases.jsonl` so the power trace can be matched to each phase.
+
+```bash
+CUDA_VISIBLE_DEVICES=1 pai hardware --name g2_burn_step_5x60 -- \
+  /opt/vllm/bin/python -m pai_workloads.burn --pattern step --cycles 5
+```
+
+## Testing and Adding Workloads
+
+Run `python -m pytest tests`. Tests use small synthetic CSVs and mocked
+servers/clocks, so they do not need GPUs, the DAQ, or a day of wall time.
+New workloads should support a no-hardware dry run and keep their logs
+under `$PAI_RUN_DIR/workload/` when launched through `pai`.

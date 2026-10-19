@@ -1,0 +1,24 @@
+# Production-trace-derived synthetic inference. Download inputs as in README.
+# Preflight every selected file before any server or measurement starts.
+# Day 1 = the second calendar day (an interior day, not the short 2023 file).
+pipeline: /opt/pai/paihardware-gamma2
+gpu_index: 1
+cooldown_sec: 600
+preflight_traces: true
+
+servers:
+  qwen7b:
+    command: vllm serve Qwen/Qwen2.5-7B-Instruct --dtype half --max-model-len 4096 --port 8001
+    url: http://127.0.0.1:8001/v1
+    ready_timeout_sec: 900
+
+runs:
+  - name: g2_replay_qwen7b_azure2024_conv_d1_24h
+    server: qwen7b
+    workload: nhpp-load --url {server.url} --model Qwen/Qwen2.5-7B-Instruct --trace /srv/pai/traces/AzureLLMInferenceTrace_conv_1week.csv --trace-format azure --trace-mode replay --day 1 --hours 24 --compress 1 --rate-scale 1 --context-tokens 4096 --require-full-window
+  - name: g2_replay_qwen7b_azure2024_code_d1_24h
+    server: qwen7b
+    workload: nhpp-load --url {server.url} --model Qwen/Qwen2.5-7B-Instruct --trace /srv/pai/traces/AzureLLMInferenceTrace_code_1week.csv --trace-format azure --trace-mode replay --day 1 --hours 24 --compress 1 --rate-scale 1 --context-tokens 4096 --require-full-window
+  - name: g2_replay_qwen7b_burstgpt_v2_success_d1_24h
+    server: qwen7b
+    workload: nhpp-load --url {server.url} --model Qwen/Qwen2.5-7B-Instruct --trace /srv/pai/traces/BurstGPT_without_fails_1_v2.0.csv --trace-format burstgpt --trace-mode replay --day 1 --hours 24 --compress 1 --rate-scale 1 --context-tokens 4096 --require-full-window

@@ -6,7 +6,7 @@ A campaign file names the runs that make up a dataset slice, each one a
 the inference servers some of them need. The runner starts a server when a
 run needs it (and stops it when the next run needs another or none), waits
 for it to answer, runs `pai hardware ... -- <workload>` (which blocks until
-the run is archived), logs the outcome, idles for the cooldown, and carries
+the acquisition finalizes; archive verification is separate), logs the outcome, idles for the cooldown, and carries
 on after a failure. Rerunning the same file skips runs that already
 succeeded, so a campaign can be resumed after a reboot. The campaign log and
 server logs go to --log-dir, else $PAI_CAMPAIGN_LOGS (gamma2 sets it to a
@@ -235,6 +235,22 @@ def cmd_run(args) -> int:
     env = dict(os.environ)
     if campaign.get("gpu_index") is not None:
         env["CUDA_VISIBLE_DEVICES"] = str(campaign["gpu_index"])
+    if campaign.get("preflight_traces"):
+        # Validate all selected traces before starting a server or any DAQ run.
+        for run in plan:
+            spec = campaign["servers"].get(run.get("server")) if run.get("server") else None
+            workload = expand_workload(run, spec)
+            if workload and Path(workload[0]).name == "nhpp-load" and "--trace" in workload:
+                check = workload + ["--dry-run", "--require-full-window"]
+                print(f"[campaign] preflight {run['name']}", flush=True)
+                try:
+                    rc = subprocess.run(check, cwd=campaign["pipeline"], env=env).returncode
+                except OSError as exc:
+                    print(f"[campaign] preflight failed: {exc}")
+                    return 2
+                if rc:
+                    print(f"[campaign] preflight failed for {run['name']}; no measurements started")
+                    return 2
     if args.dry_run:
         for run in plan:
             server_spec = campaign["servers"].get(run.get("server")) if run.get("server") else None
