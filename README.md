@@ -41,6 +41,71 @@ Updating these files does not change a campaign already running in memory.
 Finish or cleanly stop that campaign before switching configurations. The
 commands below do not need a Windows setup change.
 
+## Build Up From One Minute to a Day
+
+Start with `campaigns/gamma2-ramp.yaml` before attempting the production
+traces. It uses a controlled inference load on GPU2 with Qwen2.5-7B, roughly
+256-token synthetic prompts and 128-token outputs. The Poisson arrival rate
+is held at 0.2 requests/second (12 requests/minute on average), with up to
+four HTTP requests in flight. This isolates acquisition stability from the
+large trace files and their much higher traffic rates.
+
+The duration ladder is:
+
+**1 minute → 5 minutes → 10 minutes → 30 minutes → 1 hour → 3 hours →
+6 hours → 12 hours → 24 hours.**
+
+Each stage is a separately named measurement. The software waits through the
+requested workload window and then drains pending requests; model startup,
+acquisition setup, request draining, and finalization add wall time. These
+are observation durations, not time-compressed profiles. No trace scan is
+needed for this campaign.
+
+On Gamma 2, first stop any previous campaign cleanly and install the updated
+measurement package on both the Linux host and Windows VM. This ramp relies
+on the acquisition failure-reporting fixes. Do not update a live campaign's
+files halfway through a measurement.
+
+Run from the workloads directory:
+
+```bash
+cd /opt/pai/pai-workloads
+pai-campaign run campaigns/gamma2-ramp.yaml --dry-run
+pai-campaign run campaigns/gamma2-ramp.yaml
+```
+
+The first invocation collects **only the 1-minute stage**, then exits. Check
+`pai runs list`, the run manifest, request errors/queue delay, sample coverage,
+and archive status. Run the same command again to collect the next unfinished
+stage. Completed stages are skipped only when their local manifest confirms
+success. Failed stages are retried; a missing local manifest also means
+completion cannot be confirmed. Use the same log directory each time.
+
+To inspect or repeat a specific stage:
+
+```bash
+pai-campaign run campaigns/gamma2-ramp.yaml --stage 30m --dry-run
+pai-campaign run campaigns/gamma2-ramp.yaml --stage 10m --rerun
+```
+
+A real `--stage 30m` run requires all earlier stages to have confirmed
+successful manifests. A dry run may inspect any stage without satisfying
+those prerequisites. The manifest is a completion check, not proof of
+measurement quality; review the results before advancing.
+
+If you deliberately want automatic progression through all remaining stages:
+
+```bash
+pai-campaign run campaigns/gamma2-ramp.yaml --all-stages
+```
+
+This bypasses the per-stage review pause but still runs the unfinished
+stages in order and stops on a server, workload, or acquisition failure. It
+waits ten minutes between stages. It is not the default; do not use it for
+the initial hardware validation. After a successful controlled-load ladder,
+validate production-trace traffic separately. A steady 0.2 requests/second
+run does not establish that the GPU can sustain the Azure traces at full rate.
+
 ## Choose an Inference Workload
 
 Use the sinusoid when you want a controlled daily load. Requests are generated
@@ -188,7 +253,10 @@ trace before starting any server or measurement, including on a real launch.
 Day 1 is an interior-day default; preflight refuses files whose observations
 do not span that full calendar window. Check the hourly distribution rather
 than assuming every hour has traffic. A resume checks only unfinished runs;
-use `--rerun --dry-run` if you want to inspect all of them again.
+use `--rerun --dry-run` if you want to inspect all of them again. Old log
+entries with exit 0 but an errored manifest are not skipped. Missing or
+unreadable manifests cannot confirm success, so use `--only` to control which
+runs are retried if completed local copies have been removed.
 
 Then test the vLLM server on GPU2 in one shell:
 
@@ -238,11 +306,16 @@ new campaign log cannot accidentally skip runs from the week-one campaign.
 A campaign starts the model server when required, waits for it to answer,
 and calls `pai hardware` for each workload. It waits for acquisition to finish;
 it does **not** wait for archive verification. Check archive access separately
-with `pai archive status <run>` before a long collection. The runner continues
-after a workload failure and records the exit status. Rerunning the same
-campaign skips names already recorded as successful; a reboot does not
+with `pai archive status <run>` before a long collection. The runner records the exit status and checks the measurement manifest.
+A zero process exit code with an errored or unfinished manifest is a failure.
+The trace campaign sets `stop_on_acquisition_error: true` so a broken or
+unverified acquisition stops the campaign; ordinary campaigns still continue
+after failures unless they enable this setting. Rerunning the same campaign
+skips a run only when its log reports success and its local manifest confirms
+completion without a workload failure; a reboot does not
 automatically restart it. Use `--only name1,name2` to select runs and
-`--rerun` only when you intend to repeat completed ones.
+`--rerun` only when you intend to repeat completed ones. The ramp campaign
+also supports `--stage 1m` (or another duration) and `--all-stages`.
 
 After the checks above:
 

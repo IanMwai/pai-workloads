@@ -5,6 +5,7 @@ pipeline: /opt/pai/paihardware-gamma2
 gpu_index: 1
 cooldown_sec: 600
 preflight_traces: true
+stop_on_acquisition_error: true
 
 servers:
   qwen7b:

@@ -171,6 +171,22 @@ def read_log(log_path: Path) -> dict[str, dict]:
     return done
 
 
+def measurement_status(run_dir: str | None) -> str:
+    if not run_dir:
+        return "unverified"
+    try:
+        data = json.loads((Path(run_dir) / "manifest.json").read_text())
+        if data.get("workload_exit_code"):
+            return "error"
+        return str(data.get("status", "unverified"))
+    except (OSError, ValueError, AttributeError, TypeError):
+        return "unverified"
+
+
+def previous_success(record: dict) -> bool:
+    return record.get("exit") == 0 and measurement_status(record.get("run_dir")) == "completed"
+
+
 def run_one(campaign: dict, run: dict, env: dict, log) -> dict:
     server_spec = campaign["servers"].get(run.get("server")) if run.get("server") else None
     workload = expand_workload(run, server_spec)
@@ -190,7 +206,12 @@ def run_one(campaign: dict, run: dict, env: dict, log) -> dict:
     except FileNotFoundError:
         code = 127
         print("[campaign] `pai` not found on PATH")
-    rec.update(ended=dt.datetime.now(dt.timezone.utc).isoformat(), exit=code, run_dir=run_dir)
+    status = measurement_status(run_dir)
+    if code == 0 and status != "completed":
+        print(f"[campaign] measurement status is {status}, despite pai exit 0; recording failure")
+        code = 1
+    rec.update(ended=dt.datetime.now(dt.timezone.utc).isoformat(), exit=code, run_dir=run_dir,
+               acquisition_status=status)
     log.write(json.dumps(rec) + "\n")
     log.flush()
     print(f"[campaign] <<< {run['name']} exit {code}" + (f"  ({run_dir})" if run_dir else ""))
@@ -224,10 +245,33 @@ def cmd_run(args) -> int:
         if only and run["name"] not in only:
             continue
         prev = done.get(run["name"])
-        if prev and prev.get("exit") == 0 and not args.rerun:
+        if prev and previous_success(prev) and not args.rerun:
             print(f"[campaign] skip {run['name']}: completed {prev.get('ended', '')[:19]} ({prev.get('run_dir')})")
             continue
         plan.append(run)
+    stages = list(dict.fromkeys(run.get("stage") for run in campaign["runs"] if run.get("stage")))
+    requested_stage = getattr(args, "stage", None)
+    all_stages = getattr(args, "all_stages", False)
+    if requested_stage:
+        if requested_stage not in stages:
+            print(f"[campaign] unknown stage {requested_stage!r}; choose: {', '.join(stages) or '(no stages defined)'}")
+            return 2
+        plan = [run for run in plan if run.get("stage") == requested_stage]
+    if plan and campaign.get("one_stage_at_a_time"):
+        if any(not run.get("stage") for run in campaign["runs"]):
+            print("[campaign] one_stage_at_a_time requires a stage on every run")
+            return 2
+        if not all_stages:
+            selected_stage = plan[0]["stage"]
+            plan = [run for run in plan if run["stage"] == selected_stage]
+            print(f"[campaign] stage {selected_stage}; this invocation stops after this stage")
+            if not args.dry_run:
+                earlier = set(stages[:stages.index(selected_stage)])
+                outstanding = [run["name"] for run in campaign["runs"]
+                               if run["stage"] in earlier and not previous_success(done.get(run["name"], {}))]
+                if outstanding:
+                    print(f"[campaign] finish earlier stages first: {', '.join(outstanding)}")
+                    return 2
     if not plan:
         print("[campaign] nothing to do")
         return 0
@@ -264,9 +308,11 @@ def cmd_run(args) -> int:
     servers = {name: Server(name, spec, env) for name, spec in campaign["servers"].items()}
     current: Server | None = None
     failures = 0
+    attempted = 0
     with open(log_path, "a") as log:
         try:
             for i, run in enumerate(plan):
+                attempted += 1
                 wanted = servers.get(run["server"]) if run.get("server") else None
                 if current is not None and current is not wanted:
                     current.stop()
@@ -279,11 +325,19 @@ def cmd_run(args) -> int:
                         log.write(json.dumps({"name": run["name"], "exit": -1, "error": str(exc),
                                               "ended": dt.datetime.now(dt.timezone.utc).isoformat()}) + "\n")
                         failures += 1
+                        if campaign.get("stop_on_failure"):
+                            print("[campaign] server startup failed; stopping campaign")
+                            break
                         continue
                     current = wanted
                 rec = run_one(campaign, run, env, log)
                 if rec["exit"] != 0:
                     failures += 1
+                    if campaign.get("stop_on_failure") or (
+                        campaign.get("stop_on_acquisition_error") and rec.get("acquisition_status") != "completed"
+                    ):
+                        print("[campaign] measurement or workload failed; stopping campaign")
+                        break
                 if i < len(plan) - 1 and campaign["cooldown_sec"]:
                     print(f"[campaign] cooldown {campaign['cooldown_sec']} s")
                     time.sleep(float(campaign["cooldown_sec"]))
@@ -293,7 +347,7 @@ def cmd_run(args) -> int:
         finally:
             if current is not None:
                 current.stop()
-    print(f"[campaign] done: {len(plan) - failures}/{len(plan)} succeeded; log {log_path}")
+    print(f"[campaign] done: {attempted - failures}/{attempted} attempted succeeded; {len(plan) - attempted} not attempted; log {log_path}")
     return 0 if failures == 0 else 2
 
 
@@ -304,6 +358,10 @@ def main(argv=None) -> int:
     r.add_argument("campaign", help="campaign .yaml/.json")
     r.add_argument("--dry-run", action="store_true", help="print the plan, run nothing")
     r.add_argument("--only", help="comma-separated run names to include")
+    stage = r.add_mutually_exclusive_group()
+    stage.add_argument("--stage", help="select one named duration stage, e.g. 1m or 30m")
+    stage.add_argument("--all-stages", action="store_true",
+                       help="explicitly run every remaining stage instead of stopping after one")
     r.add_argument("--rerun", action="store_true", help="redo runs that already succeeded")
     r.add_argument("--log-dir", help="where the campaign log and server logs go (default: $PAI_CAMPAIGN_LOGS, "
                                      "else beside the campaign file if writable, else ~/.pai/campaigns)")
