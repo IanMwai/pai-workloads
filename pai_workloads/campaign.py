@@ -8,7 +8,9 @@ run needs it (and stops it when the next run needs another or none), waits
 for it to answer, runs `pai hardware ... -- <workload>` (which blocks until
 the run is archived), logs the outcome, idles for the cooldown, and carries
 on after a failure. Rerunning the same file skips runs that already
-succeeded, so a campaign can be resumed after a reboot.
+succeeded, so a campaign can be resumed after a reboot. The campaign log and
+server logs go to --log-dir, else $PAI_CAMPAIGN_LOGS (gamma2 sets it to a
+shared folder so anyone can resume anyone's campaign), else next to the file.
 
     pai-campaign run campaigns/gamma2-week1.yaml            # go
     pai-campaign run campaigns/gamma2-week1.yaml --dry-run  # print the plan
@@ -26,11 +28,9 @@ Campaign file (YAML, or JSON with the same shape):
         ready_timeout_sec: 900
     runs:
       - name: g2_idle_1h
-        config: long-run.yaml
         workload: sleep 3600
       - name: g2_nhpp_qwen7b_sin24
-        config: long-run.yaml
-        server: qwen7b
+        server: qwen7b                       # optional per run: config: <file in configs/>, test: true
         workload: nhpp-load --url {server.url} --model Qwen/Qwen2.5-7B-Instruct --hours 24
 
 Standard library only (PyYAML is used when installed; JSON always works).
@@ -197,11 +197,26 @@ def run_one(campaign: dict, run: dict, env: dict, log) -> dict:
     return rec
 
 
+def log_directory(explicit: str | None, campaign_path: Path) -> Path:
+    """Where the campaign log and server logs live; must be writable by whoever runs it."""
+    for candidate in (explicit, os.environ.get("PAI_CAMPAIGN_LOGS")):
+        if candidate:
+            d = Path(candidate).expanduser()
+            d.mkdir(parents=True, exist_ok=True)
+            return d
+    if os.access(campaign_path.parent, os.W_OK):
+        return campaign_path.parent
+    d = Path.home() / ".pai" / "campaigns"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
 def cmd_run(args) -> int:
     path = Path(args.campaign).resolve()
     campaign = load_campaign(path)
     campaign["pipeline"] = str(Path(campaign["pipeline"]).expanduser().resolve())
-    log_path = path.with_name(path.stem + ".log.jsonl")
+    log_dir = log_directory(args.log_dir, path)
+    log_path = log_dir / f"{path.stem}.log.jsonl"
     done = read_log(log_path)
     only = set(args.only.split(",")) if args.only else None
     plan = []
@@ -242,7 +257,7 @@ def cmd_run(args) -> int:
                     current = None
                 if wanted is not None and current is None:
                     try:
-                        wanted.start(path.parent / "logs")
+                        wanted.start(log_dir / "servers")
                     except RuntimeError as exc:
                         print(f"[campaign] {exc}; skipping {run['name']}")
                         log.write(json.dumps({"name": run["name"], "exit": -1, "error": str(exc),
@@ -274,6 +289,8 @@ def main(argv=None) -> int:
     r.add_argument("--dry-run", action="store_true", help="print the plan, run nothing")
     r.add_argument("--only", help="comma-separated run names to include")
     r.add_argument("--rerun", action="store_true", help="redo runs that already succeeded")
+    r.add_argument("--log-dir", help="where the campaign log and server logs go (default: $PAI_CAMPAIGN_LOGS, "
+                                     "else beside the campaign file if writable, else ~/.pai/campaigns)")
     r.set_defaults(func=cmd_run)
     args = p.parse_args(argv)
     return args.func(args)

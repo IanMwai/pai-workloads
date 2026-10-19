@@ -37,7 +37,8 @@ def test_rejects_unknown_server_and_duplicates(tmp_path):
         c.load_campaign(_write(tmp_path, [{"name": "a", "workload": "x"}, {"name": "a", "workload": "y"}]))
 
 
-def test_dry_run_and_resume_skip(tmp_path, capsys):
+def test_dry_run_and_resume_skip(tmp_path, capsys, monkeypatch):
+    monkeypatch.delenv("PAI_CAMPAIGN_LOGS", raising=False)
     path = _write(tmp_path, [{"name": "a", "workload": "sleep 1"}, {"name": "b", "workload": "sleep 2"}])
     # a previous attempt completed "a"
     path.with_name("camp.log.jsonl").write_text(json.dumps({"name": "a", "exit": 0, "ended": "2026-10-19T00:00:00+00:00", "run_dir": "/x/a"}) + "\n")
@@ -56,3 +57,12 @@ def test_campaign_file_in_repo_parses_and_plans(capsys):
     for run in camp["runs"]:
         server = camp["servers"].get(run.get("server")) if run.get("server") else None
         assert "{server" not in " ".join(c.expand_workload(run, server))
+
+
+def test_log_directory_prefers_env_then_writable_dir(tmp_path, monkeypatch):
+    camp = tmp_path / "c.yaml"; camp.write_text("runs: []")
+    monkeypatch.setenv("PAI_CAMPAIGN_LOGS", str(tmp_path / "shared"))
+    assert c.log_directory(None, camp) == tmp_path / "shared" and (tmp_path / "shared").is_dir()
+    assert c.log_directory(str(tmp_path / "explicit"), camp) == tmp_path / "explicit"
+    monkeypatch.delenv("PAI_CAMPAIGN_LOGS")
+    assert c.log_directory(None, camp) == tmp_path

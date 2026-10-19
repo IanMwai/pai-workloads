@@ -71,7 +71,7 @@ server keeps up before committing to a full day.
 Synthetic full load in three patterns (`step` on/off cycles, `sustained`,
 random `burst`s) for calibrating the shunt channels against nvidia-smi,
 estimating the PCIe-slot share of the power and seeing the thermal response.
-Measured with the default 10 kHz config. Needs a Python with torch, so on
+Needs a Python with torch, so on
 gamma2 it is run through the vLLM venv:
 
 ```bash
@@ -97,8 +97,11 @@ tail -f campaigns/gamma2-week1.out
 ```
 
 `campaigns/gamma2-week1.yaml` is the first slice: idle baseline, three
-`burn` patterns at 10 kHz, the diurnal sinusoid at 1, 6 and 24 h of real
-time, and one real day from the Azure conversation trace. The Azure traces
+`burn` patterns, the diurnal sinusoid at 1, 6 and 24 h of real time, and one
+real day from the Azure conversation trace, all at the project's 10 kHz. The
+campaign log (`<name>.log.jsonl`, one line per run) and the server logs go to
+`$PAI_CAMPAIGN_LOGS` (a shared folder on gamma2), so anyone can check or
+resume a campaign someone else started. The Azure traces
 live in Microsoft's `AzurePublicDataset` repository on GitHub under
 `data/`; download `AzureLLMInferenceTrace_conv.csv` (and `_code.csv`) into
 `/srv/pai/traces/` on gamma2 before that run comes up, or it is logged as
