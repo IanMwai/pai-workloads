@@ -80,6 +80,11 @@ def load_campaign(path: Path) -> dict:
         if run["name"] in seen:
             sys.exit(f"{path}: duplicate run name {run['name']!r}")
         seen.add(run["name"])
+        if "workload_seconds" in run:
+            import math
+            value = float(run["workload_seconds"])
+            if not math.isfinite(value) or value <= 0:
+                sys.exit(f"{path}: workload_seconds must be finite and positive")
         if run.get("server") and run["server"] not in data["servers"]:
             sys.exit(f"{path}: run {run['name']!r} uses unknown server {run['server']!r}")
     return data
@@ -102,6 +107,8 @@ def pai_command(campaign: dict, run: dict, workload: list[str]) -> list[str]:
         cmd.append("--test")
     if run.get("operator"):
         cmd += ["--operator", run["operator"]]
+    if run.get("workload_seconds"):
+        cmd += ["--workload-seconds", str(run["workload_seconds"])]
     return cmd + ["--"] + workload
 
 
@@ -176,6 +183,8 @@ def measurement_status(run_dir: str | None) -> str:
         return "unverified"
     try:
         data = json.loads((Path(run_dir) / "manifest.json").read_text())
+        if data.get("supervision") and data.get("storage", {}).get("status") != "verified":
+            return "unverified"
         if data.get("workload_exit_code"):
             return "error"
         return str(data.get("status", "unverified"))
@@ -194,15 +203,27 @@ def run_one(campaign: dict, run: dict, env: dict, log) -> dict:
     rec = {"name": run["name"], "started": dt.datetime.now(dt.timezone.utc).isoformat(), "command": cmd}
     print(f"[campaign] >>> {run['name']}: {' '.join(shlex.quote(c) for c in cmd)}")
     run_dir = None
+    proc = None
     try:
-        proc = subprocess.Popen(cmd, cwd=campaign["pipeline"], env=env,
-                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+        child_env = dict(env, PYTHONUNBUFFERED="1")
+        proc = subprocess.Popen(cmd, cwd=campaign["pipeline"], env=child_env,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1, start_new_session=True)
         assert proc.stdout is not None
         for line in proc.stdout:
             sys.stdout.write(line)
             if line.startswith("[INFO] Run directory:"):
                 run_dir = line.split(":", 1)[1].strip()
         code = proc.wait()
+    except KeyboardInterrupt:
+        code = 130
+        if proc is not None and proc.poll() is None:
+            os.killpg(proc.pid, signal.SIGTERM)
+            try:
+                proc.wait(timeout=120)
+            except subprocess.TimeoutExpired:
+                os.killpg(proc.pid, signal.SIGKILL)
+                proc.wait(timeout=10)
+        print("[campaign] interrupted; stage did not succeed")
     except FileNotFoundError:
         code = 127
         print("[campaign] `pai` not found on PATH")
@@ -333,7 +354,7 @@ def cmd_run(args) -> int:
                 rec = run_one(campaign, run, env, log)
                 if rec["exit"] != 0:
                     failures += 1
-                    if campaign.get("stop_on_failure") or (
+                    if rec["exit"] == 130 or campaign.get("stop_on_failure") or (
                         campaign.get("stop_on_acquisition_error") and rec.get("acquisition_status") != "completed"
                     ):
                         print("[campaign] measurement or workload failed; stopping campaign")
@@ -367,7 +388,20 @@ def main(argv=None) -> int:
                                      "else beside the campaign file if writable, else ~/.pai/campaigns)")
     r.set_defaults(func=cmd_run)
     args = p.parse_args(argv)
-    return args.func(args)
+    old_handlers = {}
+    def interrupted(signum, frame):
+        raise KeyboardInterrupt
+    for name in ("SIGTERM", "SIGHUP"):
+        if hasattr(signal, name):
+            sig = getattr(signal, name)
+            old_handlers[sig] = signal.signal(sig, interrupted)
+    try:
+        return args.func(args)
+    except KeyboardInterrupt:
+        return 130
+    finally:
+        for sig, handler in old_handlers.items():
+            signal.signal(sig, handler)
 
 
 if __name__ == "__main__":

@@ -20,25 +20,33 @@ runs:
   # --- baselines and characterization ----------------------------------------
   - name: g2_idle_1h
     workload: sleep 3600
+    workload_seconds: 3600
   - name: g2_burn_step_5x60
     workload: /opt/vllm/bin/python -m pai_workloads.burn --pattern step --hold 60 --gap 60 --cycles 5
+    workload_seconds: 600
   - name: g2_burn_sustained_15m
     workload: /opt/vllm/bin/python -m pai_workloads.burn --pattern sustained --minutes 15
+    workload_seconds: 900
   - name: g2_burn_burst_30x5
     workload: /opt/vllm/bin/python -m pai_workloads.burn --pattern burst --hold 5 --gap 30 --cycles 30
+    workload_seconds: 1050
 
   # --- inference, real time, diurnal sinusoid at three lengths -----------------
   - name: g2_nhpp_qwen7b_sin_1h
     server: qwen7b
     workload: nhpp-load --url {server.url} --model Qwen/Qwen2.5-7B-Instruct --hours 1 --peak-rate 1 --base-rate 0.1
+    workload_seconds: 3600
   - name: g2_nhpp_qwen7b_sin_6h
     server: qwen7b
     workload: nhpp-load --url {server.url} --model Qwen/Qwen2.5-7B-Instruct --hours 6 --peak-rate 1 --base-rate 0.1
+    workload_seconds: 21600
   - name: g2_nhpp_qwen7b_sin_24h
     server: qwen7b
     workload: nhpp-load --url {server.url} --model Qwen/Qwen2.5-7B-Instruct --hours 24 --peak-rate 1 --base-rate 0.1
+    workload_seconds: 86400
 
   # --- legacy short trace, Poisson-resampled at 5%; day 0 is the first day ---
   - name: g2_nhpp_qwen7b_azure_conv_d1
     server: qwen7b
     workload: nhpp-load --url {server.url} --model Qwen/Qwen2.5-7B-Instruct --trace /srv/pai/traces/AzureLLMInferenceTrace_conv.csv --day 0 --rate-scale 0.05 --trace-mode poisson --context-tokens 4096 --max-tokens 128
+    workload_seconds: 86400

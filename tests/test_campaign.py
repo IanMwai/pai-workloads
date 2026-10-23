@@ -265,3 +265,35 @@ def test_server_startup_failure_stops_progressive_campaign(tmp_path, monkeypatch
     monkeypatch.setattr(c, 'run_one', lambda *a, **kw: pytest.fail('started workload'))
     assert c.main(['run',str(path),'--all-stages']) == 2
     assert len(started) == 1
+
+
+def test_stage_duration_is_forwarded_to_controller():
+    command = c.pai_command({'pipeline':'.'}, {'name':'three','workload_seconds':10800}, ['sleep','10800'])
+    assert command[command.index('--workload-seconds')+1]=='10800'
+    assert command.index('--workload-seconds') < command.index('--')
+
+
+def test_unverified_export_cannot_resume_as_success(tmp_path):
+    run=tmp_path/'run';run.mkdir()
+    (run/'manifest.json').write_text(json.dumps({'status':'completed','supervision':{'forced':False},'storage':{'status':'pending'}}))
+    assert not c.previous_success({'exit':0,'run_dir':str(run)})
+
+
+def test_interrupted_campaign_stops_owned_controller_and_logs_failure(tmp_path,monkeypatch):
+    import io
+    class Proc:
+        pid=123456
+        stdout=iter([])
+        calls=0
+        def wait(self,timeout=None):
+            self.calls+=1
+            if timeout is None: raise KeyboardInterrupt
+            return 130
+        def poll(self):return None
+    proc=Proc(); killed=[]
+    monkeypatch.setattr(c.subprocess,'Popen',lambda *a,**kw:proc)
+    monkeypatch.setattr(c.os,'killpg',lambda *args:killed.append(args))
+    log=io.StringIO()
+    record=c.run_one({'pipeline':str(tmp_path),'servers':{}},{'name':'test','workload':'sleep 3600'}, {},log)
+    assert record['exit']==130 and killed==[(proc.pid,c.signal.SIGTERM)]
+    assert json.loads(log.getvalue())['exit']==130

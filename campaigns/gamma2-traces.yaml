@@ -17,9 +17,12 @@ runs:
   - name: g2_replay_qwen7b_azure2024_conv_d1_24h
     server: qwen7b
     workload: nhpp-load --url {server.url} --model Qwen/Qwen2.5-7B-Instruct --trace /srv/pai/traces/AzureLLMInferenceTrace_conv_1week.csv --trace-format azure --trace-mode replay --day 1 --hours 24 --compress 1 --rate-scale 1 --context-tokens 4096 --require-full-window
+    workload_seconds: 86400
   - name: g2_replay_qwen7b_azure2024_code_d1_24h
     server: qwen7b
     workload: nhpp-load --url {server.url} --model Qwen/Qwen2.5-7B-Instruct --trace /srv/pai/traces/AzureLLMInferenceTrace_code_1week.csv --trace-format azure --trace-mode replay --day 1 --hours 24 --compress 1 --rate-scale 1 --context-tokens 4096 --require-full-window
+    workload_seconds: 86400
   - name: g2_replay_qwen7b_burstgpt_v2_success_d1_24h
     server: qwen7b
     workload: nhpp-load --url {server.url} --model Qwen/Qwen2.5-7B-Instruct --trace /srv/pai/traces/BurstGPT_without_fails_1_v2.0.csv --trace-format burstgpt --trace-mode replay --day 1 --hours 24 --compress 1 --rate-scale 1 --context-tokens 4096 --require-full-window
+    workload_seconds: 86400

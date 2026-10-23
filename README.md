@@ -66,6 +66,29 @@ measurement package on both the Linux host and Windows VM. This ramp relies
 on the acquisition failure-reporting fixes. Do not update a live campaign's
 files halfway through a measurement.
 
+For runs that must survive closing SSH, use the service launcher after updating
+both machines:
+
+```bash
+bash /opt/pai/pai-workloads/deploy/run-gamma2-ramp-service.sh
+sudo journalctl -fu pai-gamma2-ramp
+```
+
+The service runs as your current Linux user, collects one stage, and exits.
+Closing the log viewer or SSH connection does not stop it. Stop the service
+with `sudo systemctl stop pai-gamma2-ramp`. The Windows supervisor also stops
+acquisition if the controller disappears. Do not launch a second campaign
+from another terminal while a measurement is active.
+
+The campaign forwards `workload_seconds` to `pai hardware`. The workload's
+drain allowance is two minutes and the VM acquisition allowance is ten minutes
+beyond the requested window. Finalization and verified export have separate
+finite limits. Writer/storage errors, interruption, and an unverified export
+cannot count as a successful stage. Check Windows-local spool space before
+long runs; the hardware README links the full supervision and recovery guide.
+
+The following foreground command is useful while watching a short test:
+
 Run from the workloads directory:
 
 ```bash
