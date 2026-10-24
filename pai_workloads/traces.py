@@ -70,7 +70,7 @@ def _rows(path, trace_format):
                        prompt_tokens=p, output_tokens=o, **labels), fmt
 
 
-def read_trace(path: Path, day=0, hours=24.0, trace_format='auto', require_full_window=False):
+def read_trace(path: Path, day=0, hours=24.0, trace_format='auto', require_full_window=False, busiest_window=False):
     """Scan without retaining other days; source_row is a 1-based data-row index."""
     first = last = None
     count = failed = 0
@@ -85,6 +85,17 @@ def read_trace(path: Path, day=0, hours=24.0, trace_format='auto', require_full_
     # BurstGPT timestamps are already seconds from the first day's midnight.
     origin = 0.0 if fmt == 'burstgpt' else math.floor(first / 86400) * 86400
     start = origin + day * 86400
+    selected_start_hour = 0
+    if busiest_window:
+        if not float(hours).is_integer():
+            raise ValueError('Busiest window requires a whole number of hours')
+        if not 1 <= hours <= 24: raise ValueError('Busiest window must fit within one day')
+        hourly = [0] * 24
+        for row, _ in _rows(path, trace_format):
+            if start <= row['time_s'] < start + 86400 and row['output_tokens'] > 0:
+                hourly[int((row['time_s'] - start) // 3600)] += 1
+        selected_start_hour = max(range(25 - int(hours)), key=lambda h: sum(hourly[h:h + int(hours)]))
+        start += selected_start_hour * 3600
     end = start + hours * 3600
     spans_window = first <= start and last >= end
     if require_full_window and not spans_window:
@@ -109,7 +120,7 @@ def read_trace(path: Path, day=0, hours=24.0, trace_format='auto', require_full_
         if fmt == 'burstgpt':
             return f'relative_seconds:{seconds:g}'
         return (dt.datetime(1970, 1, 1) + dt.timedelta(seconds=seconds)).isoformat()
-    meta = dict(source_path=str(path), source_sha256=digest.hexdigest(), trace_format=fmt,
+    meta = dict(selected_start_hour=selected_start_hour, busiest_window=busiest_window, source_path=str(path), source_sha256=digest.hexdigest(), trace_format=fmt,
                 source_request_count=count, source_failed_count=failed,
                 selected_source_count=len(rows), selected_failed_count=selected_failed,
                 observed_start=label(first), observed_end=label(last),

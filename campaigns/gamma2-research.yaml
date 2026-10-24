@@ -1,0 +1,2060 @@
+# Data collection only. Preparation, calibration and physical mapping are required first.
+pipeline: /opt/pai/paihardware-gamma2
+research_assets: /srv/pai/research
+research_python: /opt/pai/pai-workloads/.research-venv/bin/python
+gpu_map: /srv/pai/research/gpu-map.json
+cooldown_sec: 600
+stop_on_failure: true
+stop_on_acquisition_error: true
+preflight_traces: true
+reclaim_verified_spool: true
+servers:
+  qwen7b:
+    command: vllm serve /srv/pai/research/models/qwen --served-model-name Qwen/Qwen2.5-7B-Instruct --dtype half --max-model-len 4096 --disable-prefix-caching
+      --port 8001
+    url: http://127.0.0.1:8001/v1
+    ready_timeout_sec: 900
+    gpu_indices:
+    - 1
+runs:
+- name: g2_research_v1_idle_unloaded_s17
+  purpose: GPU idle without a resident inference server
+  workload_seconds: 1800
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: idle
+      seed: 17
+      gpu: 1
+  workload: pai-research signal
+- name: g2_research_v1_idle_resident_s17
+  purpose: GPU idle with Qwen weights resident
+  workload_seconds: 1800
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: idle
+      seed: 17
+      gpu: 1
+  workload: pai-research signal
+  server: qwen7b
+- name: g2_research_v1_transition_gap0.01s_s17
+  purpose: Inference completion-to-next-request idle gaps; inspect actual timing later
+  workload_seconds: 300
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: llm
+      seed: 17
+      gpu: 1
+      gap_s: 0.01
+      prompt_tokens: 128
+      output_tokens: 32
+  workload: pai-research signal
+  server: qwen7b
+- name: g2_research_v1_transition_gap0.1s_s17
+  purpose: Inference completion-to-next-request idle gaps; inspect actual timing later
+  workload_seconds: 300
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: llm
+      seed: 17
+      gpu: 1
+      gap_s: 0.1
+      prompt_tokens: 128
+      output_tokens: 32
+  workload: pai-research signal
+  server: qwen7b
+- name: g2_research_v1_transition_gap1s_s17
+  purpose: Inference completion-to-next-request idle gaps; inspect actual timing later
+  workload_seconds: 300
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: llm
+      seed: 17
+      gpu: 1
+      gap_s: 1
+      prompt_tokens: 128
+      output_tokens: 32
+  workload: pai-research signal
+  server: qwen7b
+- name: g2_research_v1_transition_gap10s_s17
+  purpose: Inference completion-to-next-request idle gaps; inspect actual timing later
+  workload_seconds: 300
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: llm
+      seed: 17
+      gpu: 1
+      gap_s: 10
+      prompt_tokens: 128
+      output_tokens: 32
+  workload: pai-research signal
+  server: qwen7b
+- name: g2_research_v1_tokens_p128_o32_s17
+  purpose: Separate prompt processing and token generation costs
+  workload_seconds: 300
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: llm
+      seed: 17
+      gpu: 1
+      prompt_tokens: 128
+      output_tokens: 32
+      load: busy
+  workload: pai-research signal
+  server: qwen7b
+- name: g2_research_v1_tokens_p128_o128_s17
+  purpose: Separate prompt processing and token generation costs
+  workload_seconds: 300
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: llm
+      seed: 17
+      gpu: 1
+      prompt_tokens: 128
+      output_tokens: 128
+      load: busy
+  workload: pai-research signal
+  server: qwen7b
+- name: g2_research_v1_tokens_p128_o1024_s17
+  purpose: Separate prompt processing and token generation costs
+  workload_seconds: 300
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: llm
+      seed: 17
+      gpu: 1
+      prompt_tokens: 128
+      output_tokens: 1024
+      load: busy
+  workload: pai-research signal
+  server: qwen7b
+- name: g2_research_v1_tokens_p512_o32_s17
+  purpose: Separate prompt processing and token generation costs
+  workload_seconds: 300
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: llm
+      seed: 17
+      gpu: 1
+      prompt_tokens: 512
+      output_tokens: 32
+      load: busy
+  workload: pai-research signal
+  server: qwen7b
+- name: g2_research_v1_tokens_p512_o128_s17
+  purpose: Separate prompt processing and token generation costs
+  workload_seconds: 300
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: llm
+      seed: 17
+      gpu: 1
+      prompt_tokens: 512
+      output_tokens: 128
+      load: busy
+  workload: pai-research signal
+  server: qwen7b
+- name: g2_research_v1_tokens_p512_o1024_s17
+  purpose: Separate prompt processing and token generation costs
+  workload_seconds: 300
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: llm
+      seed: 17
+      gpu: 1
+      prompt_tokens: 512
+      output_tokens: 1024
+      load: busy
+  workload: pai-research signal
+  server: qwen7b
+- name: g2_research_v1_tokens_p2048_o32_s17
+  purpose: Separate prompt processing and token generation costs
+  workload_seconds: 300
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: llm
+      seed: 17
+      gpu: 1
+      prompt_tokens: 2048
+      output_tokens: 32
+      load: busy
+  workload: pai-research signal
+  server: qwen7b
+- name: g2_research_v1_tokens_p2048_o128_s17
+  purpose: Separate prompt processing and token generation costs
+  workload_seconds: 300
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: llm
+      seed: 17
+      gpu: 1
+      prompt_tokens: 2048
+      output_tokens: 128
+      load: busy
+  workload: pai-research signal
+  server: qwen7b
+- name: g2_research_v1_tokens_p2048_o1024_s17
+  purpose: Separate prompt processing and token generation costs
+  workload_seconds: 300
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: llm
+      seed: 17
+      gpu: 1
+      prompt_tokens: 2048
+      output_tokens: 1024
+      load: busy
+  workload: pai-research signal
+  server: qwen7b
+- name: g2_research_v1_qa_low_s17
+  purpose: Useful text tasks with saved outputs and reference IDs
+  workload_seconds: 1800
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: llm
+      seed: 17
+      gpu: 1
+      family: qa
+      output_tokens: 128
+      load: low
+  workload: pai-research signal
+  server: qwen7b
+- name: g2_research_v1_qa_busy_s17
+  purpose: Useful text tasks with saved outputs and reference IDs
+  workload_seconds: 1800
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: llm
+      seed: 17
+      gpu: 1
+      family: qa
+      output_tokens: 128
+      load: busy
+  workload: pai-research signal
+  server: qwen7b
+- name: g2_research_v1_summary_low_s17
+  purpose: Useful text tasks with saved outputs and reference IDs
+  workload_seconds: 1800
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: llm
+      seed: 17
+      gpu: 1
+      family: summary
+      output_tokens: 512
+      load: low
+  workload: pai-research signal
+  server: qwen7b
+- name: g2_research_v1_summary_busy_s17
+  purpose: Useful text tasks with saved outputs and reference IDs
+  workload_seconds: 1800
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: llm
+      seed: 17
+      gpu: 1
+      family: summary
+      output_tokens: 512
+      load: busy
+  workload: pai-research signal
+  server: qwen7b
+- name: g2_research_v1_code_low_s17
+  purpose: Useful text tasks with saved outputs and reference IDs
+  workload_seconds: 1800
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: llm
+      seed: 17
+      gpu: 1
+      family: code
+      output_tokens: 512
+      load: low
+  workload: pai-research signal
+  server: qwen7b
+- name: g2_research_v1_code_busy_s17
+  purpose: Useful text tasks with saved outputs and reference IDs
+  workload_seconds: 1800
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: llm
+      seed: 17
+      gpu: 1
+      family: code
+      output_tokens: 512
+      load: busy
+  workload: pai-research signal
+  server: qwen7b
+- name: g2_research_v1_embedding_b1_s17
+  purpose: E5 question-to-passage retrieval
+  workload_seconds: 900
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: embedding
+      seed: 17
+      gpu: 1
+      batch: 1
+  workload: pai-research signal
+- name: g2_research_v1_embedding_b16_s17
+  purpose: E5 question-to-passage retrieval
+  workload_seconds: 900
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: embedding
+      seed: 17
+      gpu: 1
+      batch: 16
+  workload: pai-research signal
+- name: g2_research_v1_embedding_b64_s17
+  purpose: E5 question-to-passage retrieval
+  workload_seconds: 900
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: embedding
+      seed: 17
+      gpu: 1
+      batch: 64
+  workload: pai-research signal
+- name: g2_research_v1_vision_b1_s17
+  purpose: CIFAR-10 classification with a prepared ResNet-18
+  workload_seconds: 900
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: vision
+      seed: 17
+      gpu: 1
+      batch: 1
+  workload: pai-research signal
+- name: g2_research_v1_vision_b32_s17
+  purpose: CIFAR-10 classification with a prepared ResNet-18
+  workload_seconds: 900
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: vision
+      seed: 17
+      gpu: 1
+      batch: 32
+  workload: pai-research signal
+- name: g2_research_v1_vision_b128_s17
+  purpose: CIFAR-10 classification with a prepared ResNet-18
+  workload_seconds: 900
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: vision
+      seed: 17
+      gpu: 1
+      batch: 128
+  workload: pai-research signal
+- name: g2_research_v1_train_b32_s17
+  purpose: Twenty CIFAR-10 training epochs or the one-hour bound
+  workload_seconds: 3600
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: train
+      seed: 17
+      gpu: 1
+      batch: 32
+      epochs: 20
+  workload: pai-research signal
+- name: g2_research_v1_train_b128_s17
+  purpose: Twenty CIFAR-10 training epochs or the one-hour bound
+  workload_seconds: 3600
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: train
+      seed: 17
+      gpu: 1
+      batch: 128
+      epochs: 20
+  workload: pai-research signal
+- name: g2_research_v1_forecast_lstm_s17
+  purpose: Next-day electricity forecasting; train 2012, validate 2013, test 2014
+  workload_seconds: 3600
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: forecast
+      seed: 17
+      gpu: 1
+      architecture: lstm
+      batch: 32
+      epochs: 20
+  workload: pai-research signal
+- name: g2_research_v1_forecast_transformer_s17
+  purpose: Next-day electricity forecasting; train 2012, validate 2013, test 2014
+  workload_seconds: 3600
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: forecast
+      seed: 17
+      gpu: 1
+      architecture: transformer
+      batch: 32
+      epochs: 20
+  workload: pai-research signal
+- name: g2_research_v1_checkpoint_0s_s17
+  purpose: Compare training with and without periodic full-state checkpoints
+  workload_seconds: 1800
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: train
+      seed: 17
+      gpu: 1
+      batch: 32
+      epochs: 100000
+      checkpoint_sec: 0
+  workload: pai-research signal
+- name: g2_research_v1_checkpoint_300s_s17
+  purpose: Compare training with and without periodic full-state checkpoints
+  workload_seconds: 1800
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: train
+      seed: 17
+      gpu: 1
+      batch: 32
+      epochs: 100000
+      checkpoint_sec: 300
+  workload: pai-research signal
+- name: g2_research_v1_four_synchronized_s17
+  purpose: Four useful inference workers with synchronized, independent or staggered bursts
+  workload_seconds: 2700
+  config: research.yaml
+  gpu_indices:
+  - 0
+  - 1
+  - 2
+  - 3
+  research:
+    actors:
+    - kind: vision
+      seed: 17
+      gpu: 0
+      batch: 32
+      active_seconds: 30
+      cycle_seconds: 60
+      delay_s: 0
+      jitter_seconds: 0
+    - kind: vision
+      seed: 17
+      gpu: 1
+      batch: 32
+      active_seconds: 30
+      cycle_seconds: 60
+      delay_s: 0
+      jitter_seconds: 0
+    - kind: vision
+      seed: 17
+      gpu: 2
+      batch: 32
+      active_seconds: 30
+      cycle_seconds: 60
+      delay_s: 0
+      jitter_seconds: 0
+    - kind: vision
+      seed: 17
+      gpu: 3
+      batch: 32
+      active_seconds: 30
+      cycle_seconds: 60
+      delay_s: 0
+      jitter_seconds: 0
+  workload: pai-research signal
+- name: g2_research_v1_four_independent_s17
+  purpose: Four useful inference workers with synchronized, independent or staggered bursts
+  workload_seconds: 2700
+  config: research.yaml
+  gpu_indices:
+  - 0
+  - 1
+  - 2
+  - 3
+  research:
+    actors:
+    - kind: vision
+      seed: 17
+      gpu: 0
+      batch: 32
+      active_seconds: 30
+      cycle_seconds: 60
+      delay_s: 0
+      jitter_seconds: 15
+    - kind: vision
+      seed: 18
+      gpu: 1
+      batch: 32
+      active_seconds: 30
+      cycle_seconds: 60
+      delay_s: 17
+      jitter_seconds: 15
+    - kind: vision
+      seed: 19
+      gpu: 2
+      batch: 32
+      active_seconds: 30
+      cycle_seconds: 60
+      delay_s: 4
+      jitter_seconds: 15
+    - kind: vision
+      seed: 20
+      gpu: 3
+      batch: 32
+      active_seconds: 30
+      cycle_seconds: 60
+      delay_s: 21
+      jitter_seconds: 15
+  workload: pai-research signal
+- name: g2_research_v1_four_staggered_s17
+  purpose: Four useful inference workers with synchronized, independent or staggered bursts
+  workload_seconds: 2700
+  config: research.yaml
+  gpu_indices:
+  - 0
+  - 1
+  - 2
+  - 3
+  research:
+    actors:
+    - kind: vision
+      seed: 17
+      gpu: 0
+      batch: 32
+      active_seconds: 30
+      cycle_seconds: 60
+      delay_s: 0
+      jitter_seconds: 0
+    - kind: vision
+      seed: 17
+      gpu: 1
+      batch: 32
+      active_seconds: 30
+      cycle_seconds: 60
+      delay_s: 15
+      jitter_seconds: 0
+    - kind: vision
+      seed: 17
+      gpu: 2
+      batch: 32
+      active_seconds: 30
+      cycle_seconds: 60
+      delay_s: 30
+      jitter_seconds: 0
+    - kind: vision
+      seed: 17
+      gpu: 3
+      batch: 32
+      active_seconds: 30
+      cycle_seconds: 60
+      delay_s: 45
+      jitter_seconds: 0
+  workload: pai-research signal
+- name: g2_research_v1_four_mixed_s17
+  purpose: Concurrent text, retrieval, vision inference and electricity model training
+  workload_seconds: 2700
+  config: research.yaml
+  gpu_indices:
+  - 0
+  - 1
+  - 2
+  - 3
+  research:
+    actors:
+    - kind: vision
+      seed: 17
+      gpu: 0
+      batch: 32
+    - kind: llm
+      seed: 17
+      gpu: 1
+      family: qa
+      load: busy
+    - kind: embedding
+      seed: 17
+      gpu: 2
+      batch: 16
+    - kind: forecast
+      seed: 17
+      gpu: 3
+      architecture: lstm
+      epochs: 20
+  workload: pai-research signal
+  server: qwen7b
+- name: g2_research_v1_idle_unloaded_s29
+  purpose: GPU idle without a resident inference server
+  workload_seconds: 1800
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: idle
+      seed: 29
+      gpu: 1
+  workload: pai-research signal
+- name: g2_research_v1_idle_resident_s29
+  purpose: GPU idle with Qwen weights resident
+  workload_seconds: 1800
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: idle
+      seed: 29
+      gpu: 1
+  workload: pai-research signal
+  server: qwen7b
+- name: g2_research_v1_transition_gap0.01s_s29
+  purpose: Inference completion-to-next-request idle gaps; inspect actual timing later
+  workload_seconds: 300
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: llm
+      seed: 29
+      gpu: 1
+      gap_s: 0.01
+      prompt_tokens: 128
+      output_tokens: 32
+  workload: pai-research signal
+  server: qwen7b
+- name: g2_research_v1_transition_gap0.1s_s29
+  purpose: Inference completion-to-next-request idle gaps; inspect actual timing later
+  workload_seconds: 300
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: llm
+      seed: 29
+      gpu: 1
+      gap_s: 0.1
+      prompt_tokens: 128
+      output_tokens: 32
+  workload: pai-research signal
+  server: qwen7b
+- name: g2_research_v1_transition_gap1s_s29
+  purpose: Inference completion-to-next-request idle gaps; inspect actual timing later
+  workload_seconds: 300
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: llm
+      seed: 29
+      gpu: 1
+      gap_s: 1
+      prompt_tokens: 128
+      output_tokens: 32
+  workload: pai-research signal
+  server: qwen7b
+- name: g2_research_v1_transition_gap10s_s29
+  purpose: Inference completion-to-next-request idle gaps; inspect actual timing later
+  workload_seconds: 300
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: llm
+      seed: 29
+      gpu: 1
+      gap_s: 10
+      prompt_tokens: 128
+      output_tokens: 32
+  workload: pai-research signal
+  server: qwen7b
+- name: g2_research_v1_tokens_p128_o32_s29
+  purpose: Separate prompt processing and token generation costs
+  workload_seconds: 300
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: llm
+      seed: 29
+      gpu: 1
+      prompt_tokens: 128
+      output_tokens: 32
+      load: busy
+  workload: pai-research signal
+  server: qwen7b
+- name: g2_research_v1_tokens_p128_o128_s29
+  purpose: Separate prompt processing and token generation costs
+  workload_seconds: 300
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: llm
+      seed: 29
+      gpu: 1
+      prompt_tokens: 128
+      output_tokens: 128
+      load: busy
+  workload: pai-research signal
+  server: qwen7b
+- name: g2_research_v1_tokens_p128_o1024_s29
+  purpose: Separate prompt processing and token generation costs
+  workload_seconds: 300
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: llm
+      seed: 29
+      gpu: 1
+      prompt_tokens: 128
+      output_tokens: 1024
+      load: busy
+  workload: pai-research signal
+  server: qwen7b
+- name: g2_research_v1_tokens_p512_o32_s29
+  purpose: Separate prompt processing and token generation costs
+  workload_seconds: 300
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: llm
+      seed: 29
+      gpu: 1
+      prompt_tokens: 512
+      output_tokens: 32
+      load: busy
+  workload: pai-research signal
+  server: qwen7b
+- name: g2_research_v1_tokens_p512_o128_s29
+  purpose: Separate prompt processing and token generation costs
+  workload_seconds: 300
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: llm
+      seed: 29
+      gpu: 1
+      prompt_tokens: 512
+      output_tokens: 128
+      load: busy
+  workload: pai-research signal
+  server: qwen7b
+- name: g2_research_v1_tokens_p512_o1024_s29
+  purpose: Separate prompt processing and token generation costs
+  workload_seconds: 300
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: llm
+      seed: 29
+      gpu: 1
+      prompt_tokens: 512
+      output_tokens: 1024
+      load: busy
+  workload: pai-research signal
+  server: qwen7b
+- name: g2_research_v1_tokens_p2048_o32_s29
+  purpose: Separate prompt processing and token generation costs
+  workload_seconds: 300
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: llm
+      seed: 29
+      gpu: 1
+      prompt_tokens: 2048
+      output_tokens: 32
+      load: busy
+  workload: pai-research signal
+  server: qwen7b
+- name: g2_research_v1_tokens_p2048_o128_s29
+  purpose: Separate prompt processing and token generation costs
+  workload_seconds: 300
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: llm
+      seed: 29
+      gpu: 1
+      prompt_tokens: 2048
+      output_tokens: 128
+      load: busy
+  workload: pai-research signal
+  server: qwen7b
+- name: g2_research_v1_tokens_p2048_o1024_s29
+  purpose: Separate prompt processing and token generation costs
+  workload_seconds: 300
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: llm
+      seed: 29
+      gpu: 1
+      prompt_tokens: 2048
+      output_tokens: 1024
+      load: busy
+  workload: pai-research signal
+  server: qwen7b
+- name: g2_research_v1_qa_low_s29
+  purpose: Useful text tasks with saved outputs and reference IDs
+  workload_seconds: 1800
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: llm
+      seed: 29
+      gpu: 1
+      family: qa
+      output_tokens: 128
+      load: low
+  workload: pai-research signal
+  server: qwen7b
+- name: g2_research_v1_qa_busy_s29
+  purpose: Useful text tasks with saved outputs and reference IDs
+  workload_seconds: 1800
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: llm
+      seed: 29
+      gpu: 1
+      family: qa
+      output_tokens: 128
+      load: busy
+  workload: pai-research signal
+  server: qwen7b
+- name: g2_research_v1_summary_low_s29
+  purpose: Useful text tasks with saved outputs and reference IDs
+  workload_seconds: 1800
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: llm
+      seed: 29
+      gpu: 1
+      family: summary
+      output_tokens: 512
+      load: low
+  workload: pai-research signal
+  server: qwen7b
+- name: g2_research_v1_summary_busy_s29
+  purpose: Useful text tasks with saved outputs and reference IDs
+  workload_seconds: 1800
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: llm
+      seed: 29
+      gpu: 1
+      family: summary
+      output_tokens: 512
+      load: busy
+  workload: pai-research signal
+  server: qwen7b
+- name: g2_research_v1_code_low_s29
+  purpose: Useful text tasks with saved outputs and reference IDs
+  workload_seconds: 1800
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: llm
+      seed: 29
+      gpu: 1
+      family: code
+      output_tokens: 512
+      load: low
+  workload: pai-research signal
+  server: qwen7b
+- name: g2_research_v1_code_busy_s29
+  purpose: Useful text tasks with saved outputs and reference IDs
+  workload_seconds: 1800
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: llm
+      seed: 29
+      gpu: 1
+      family: code
+      output_tokens: 512
+      load: busy
+  workload: pai-research signal
+  server: qwen7b
+- name: g2_research_v1_embedding_b1_s29
+  purpose: E5 question-to-passage retrieval
+  workload_seconds: 900
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: embedding
+      seed: 29
+      gpu: 1
+      batch: 1
+  workload: pai-research signal
+- name: g2_research_v1_embedding_b16_s29
+  purpose: E5 question-to-passage retrieval
+  workload_seconds: 900
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: embedding
+      seed: 29
+      gpu: 1
+      batch: 16
+  workload: pai-research signal
+- name: g2_research_v1_embedding_b64_s29
+  purpose: E5 question-to-passage retrieval
+  workload_seconds: 900
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: embedding
+      seed: 29
+      gpu: 1
+      batch: 64
+  workload: pai-research signal
+- name: g2_research_v1_vision_b1_s29
+  purpose: CIFAR-10 classification with a prepared ResNet-18
+  workload_seconds: 900
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: vision
+      seed: 29
+      gpu: 1
+      batch: 1
+  workload: pai-research signal
+- name: g2_research_v1_vision_b32_s29
+  purpose: CIFAR-10 classification with a prepared ResNet-18
+  workload_seconds: 900
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: vision
+      seed: 29
+      gpu: 1
+      batch: 32
+  workload: pai-research signal
+- name: g2_research_v1_vision_b128_s29
+  purpose: CIFAR-10 classification with a prepared ResNet-18
+  workload_seconds: 900
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: vision
+      seed: 29
+      gpu: 1
+      batch: 128
+  workload: pai-research signal
+- name: g2_research_v1_train_b32_s29
+  purpose: Twenty CIFAR-10 training epochs or the one-hour bound
+  workload_seconds: 3600
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: train
+      seed: 29
+      gpu: 1
+      batch: 32
+      epochs: 20
+  workload: pai-research signal
+- name: g2_research_v1_train_b128_s29
+  purpose: Twenty CIFAR-10 training epochs or the one-hour bound
+  workload_seconds: 3600
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: train
+      seed: 29
+      gpu: 1
+      batch: 128
+      epochs: 20
+  workload: pai-research signal
+- name: g2_research_v1_forecast_lstm_s29
+  purpose: Next-day electricity forecasting; train 2012, validate 2013, test 2014
+  workload_seconds: 3600
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: forecast
+      seed: 29
+      gpu: 1
+      architecture: lstm
+      batch: 32
+      epochs: 20
+  workload: pai-research signal
+- name: g2_research_v1_forecast_transformer_s29
+  purpose: Next-day electricity forecasting; train 2012, validate 2013, test 2014
+  workload_seconds: 3600
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: forecast
+      seed: 29
+      gpu: 1
+      architecture: transformer
+      batch: 32
+      epochs: 20
+  workload: pai-research signal
+- name: g2_research_v1_checkpoint_0s_s29
+  purpose: Compare training with and without periodic full-state checkpoints
+  workload_seconds: 1800
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: train
+      seed: 29
+      gpu: 1
+      batch: 32
+      epochs: 100000
+      checkpoint_sec: 0
+  workload: pai-research signal
+- name: g2_research_v1_checkpoint_300s_s29
+  purpose: Compare training with and without periodic full-state checkpoints
+  workload_seconds: 1800
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: train
+      seed: 29
+      gpu: 1
+      batch: 32
+      epochs: 100000
+      checkpoint_sec: 300
+  workload: pai-research signal
+- name: g2_research_v1_four_synchronized_s29
+  purpose: Four useful inference workers with synchronized, independent or staggered bursts
+  workload_seconds: 2700
+  config: research.yaml
+  gpu_indices:
+  - 0
+  - 1
+  - 2
+  - 3
+  research:
+    actors:
+    - kind: vision
+      seed: 29
+      gpu: 0
+      batch: 32
+      active_seconds: 30
+      cycle_seconds: 60
+      delay_s: 0
+      jitter_seconds: 0
+    - kind: vision
+      seed: 29
+      gpu: 1
+      batch: 32
+      active_seconds: 30
+      cycle_seconds: 60
+      delay_s: 0
+      jitter_seconds: 0
+    - kind: vision
+      seed: 29
+      gpu: 2
+      batch: 32
+      active_seconds: 30
+      cycle_seconds: 60
+      delay_s: 0
+      jitter_seconds: 0
+    - kind: vision
+      seed: 29
+      gpu: 3
+      batch: 32
+      active_seconds: 30
+      cycle_seconds: 60
+      delay_s: 0
+      jitter_seconds: 0
+  workload: pai-research signal
+- name: g2_research_v1_four_independent_s29
+  purpose: Four useful inference workers with synchronized, independent or staggered bursts
+  workload_seconds: 2700
+  config: research.yaml
+  gpu_indices:
+  - 0
+  - 1
+  - 2
+  - 3
+  research:
+    actors:
+    - kind: vision
+      seed: 29
+      gpu: 0
+      batch: 32
+      active_seconds: 30
+      cycle_seconds: 60
+      delay_s: 0
+      jitter_seconds: 15
+    - kind: vision
+      seed: 30
+      gpu: 1
+      batch: 32
+      active_seconds: 30
+      cycle_seconds: 60
+      delay_s: 29
+      jitter_seconds: 15
+    - kind: vision
+      seed: 31
+      gpu: 2
+      batch: 32
+      active_seconds: 30
+      cycle_seconds: 60
+      delay_s: 28
+      jitter_seconds: 15
+    - kind: vision
+      seed: 32
+      gpu: 3
+      batch: 32
+      active_seconds: 30
+      cycle_seconds: 60
+      delay_s: 27
+      jitter_seconds: 15
+  workload: pai-research signal
+- name: g2_research_v1_four_staggered_s29
+  purpose: Four useful inference workers with synchronized, independent or staggered bursts
+  workload_seconds: 2700
+  config: research.yaml
+  gpu_indices:
+  - 0
+  - 1
+  - 2
+  - 3
+  research:
+    actors:
+    - kind: vision
+      seed: 29
+      gpu: 0
+      batch: 32
+      active_seconds: 30
+      cycle_seconds: 60
+      delay_s: 0
+      jitter_seconds: 0
+    - kind: vision
+      seed: 29
+      gpu: 1
+      batch: 32
+      active_seconds: 30
+      cycle_seconds: 60
+      delay_s: 15
+      jitter_seconds: 0
+    - kind: vision
+      seed: 29
+      gpu: 2
+      batch: 32
+      active_seconds: 30
+      cycle_seconds: 60
+      delay_s: 30
+      jitter_seconds: 0
+    - kind: vision
+      seed: 29
+      gpu: 3
+      batch: 32
+      active_seconds: 30
+      cycle_seconds: 60
+      delay_s: 45
+      jitter_seconds: 0
+  workload: pai-research signal
+- name: g2_research_v1_four_mixed_s29
+  purpose: Concurrent text, retrieval, vision inference and electricity model training
+  workload_seconds: 2700
+  config: research.yaml
+  gpu_indices:
+  - 0
+  - 1
+  - 2
+  - 3
+  research:
+    actors:
+    - kind: vision
+      seed: 29
+      gpu: 0
+      batch: 32
+    - kind: llm
+      seed: 29
+      gpu: 1
+      family: qa
+      load: busy
+    - kind: embedding
+      seed: 29
+      gpu: 2
+      batch: 16
+    - kind: forecast
+      seed: 29
+      gpu: 3
+      architecture: lstm
+      epochs: 20
+  workload: pai-research signal
+  server: qwen7b
+- name: g2_research_v1_idle_unloaded_s41
+  purpose: GPU idle without a resident inference server
+  workload_seconds: 1800
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: idle
+      seed: 41
+      gpu: 1
+  workload: pai-research signal
+- name: g2_research_v1_idle_resident_s41
+  purpose: GPU idle with Qwen weights resident
+  workload_seconds: 1800
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: idle
+      seed: 41
+      gpu: 1
+  workload: pai-research signal
+  server: qwen7b
+- name: g2_research_v1_transition_gap0.01s_s41
+  purpose: Inference completion-to-next-request idle gaps; inspect actual timing later
+  workload_seconds: 300
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: llm
+      seed: 41
+      gpu: 1
+      gap_s: 0.01
+      prompt_tokens: 128
+      output_tokens: 32
+  workload: pai-research signal
+  server: qwen7b
+- name: g2_research_v1_transition_gap0.1s_s41
+  purpose: Inference completion-to-next-request idle gaps; inspect actual timing later
+  workload_seconds: 300
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: llm
+      seed: 41
+      gpu: 1
+      gap_s: 0.1
+      prompt_tokens: 128
+      output_tokens: 32
+  workload: pai-research signal
+  server: qwen7b
+- name: g2_research_v1_transition_gap1s_s41
+  purpose: Inference completion-to-next-request idle gaps; inspect actual timing later
+  workload_seconds: 300
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: llm
+      seed: 41
+      gpu: 1
+      gap_s: 1
+      prompt_tokens: 128
+      output_tokens: 32
+  workload: pai-research signal
+  server: qwen7b
+- name: g2_research_v1_transition_gap10s_s41
+  purpose: Inference completion-to-next-request idle gaps; inspect actual timing later
+  workload_seconds: 300
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: llm
+      seed: 41
+      gpu: 1
+      gap_s: 10
+      prompt_tokens: 128
+      output_tokens: 32
+  workload: pai-research signal
+  server: qwen7b
+- name: g2_research_v1_tokens_p128_o32_s41
+  purpose: Separate prompt processing and token generation costs
+  workload_seconds: 300
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: llm
+      seed: 41
+      gpu: 1
+      prompt_tokens: 128
+      output_tokens: 32
+      load: busy
+  workload: pai-research signal
+  server: qwen7b
+- name: g2_research_v1_tokens_p128_o128_s41
+  purpose: Separate prompt processing and token generation costs
+  workload_seconds: 300
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: llm
+      seed: 41
+      gpu: 1
+      prompt_tokens: 128
+      output_tokens: 128
+      load: busy
+  workload: pai-research signal
+  server: qwen7b
+- name: g2_research_v1_tokens_p128_o1024_s41
+  purpose: Separate prompt processing and token generation costs
+  workload_seconds: 300
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: llm
+      seed: 41
+      gpu: 1
+      prompt_tokens: 128
+      output_tokens: 1024
+      load: busy
+  workload: pai-research signal
+  server: qwen7b
+- name: g2_research_v1_tokens_p512_o32_s41
+  purpose: Separate prompt processing and token generation costs
+  workload_seconds: 300
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: llm
+      seed: 41
+      gpu: 1
+      prompt_tokens: 512
+      output_tokens: 32
+      load: busy
+  workload: pai-research signal
+  server: qwen7b
+- name: g2_research_v1_tokens_p512_o128_s41
+  purpose: Separate prompt processing and token generation costs
+  workload_seconds: 300
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: llm
+      seed: 41
+      gpu: 1
+      prompt_tokens: 512
+      output_tokens: 128
+      load: busy
+  workload: pai-research signal
+  server: qwen7b
+- name: g2_research_v1_tokens_p512_o1024_s41
+  purpose: Separate prompt processing and token generation costs
+  workload_seconds: 300
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: llm
+      seed: 41
+      gpu: 1
+      prompt_tokens: 512
+      output_tokens: 1024
+      load: busy
+  workload: pai-research signal
+  server: qwen7b
+- name: g2_research_v1_tokens_p2048_o32_s41
+  purpose: Separate prompt processing and token generation costs
+  workload_seconds: 300
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: llm
+      seed: 41
+      gpu: 1
+      prompt_tokens: 2048
+      output_tokens: 32
+      load: busy
+  workload: pai-research signal
+  server: qwen7b
+- name: g2_research_v1_tokens_p2048_o128_s41
+  purpose: Separate prompt processing and token generation costs
+  workload_seconds: 300
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: llm
+      seed: 41
+      gpu: 1
+      prompt_tokens: 2048
+      output_tokens: 128
+      load: busy
+  workload: pai-research signal
+  server: qwen7b
+- name: g2_research_v1_tokens_p2048_o1024_s41
+  purpose: Separate prompt processing and token generation costs
+  workload_seconds: 300
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: llm
+      seed: 41
+      gpu: 1
+      prompt_tokens: 2048
+      output_tokens: 1024
+      load: busy
+  workload: pai-research signal
+  server: qwen7b
+- name: g2_research_v1_qa_low_s41
+  purpose: Useful text tasks with saved outputs and reference IDs
+  workload_seconds: 1800
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: llm
+      seed: 41
+      gpu: 1
+      family: qa
+      output_tokens: 128
+      load: low
+  workload: pai-research signal
+  server: qwen7b
+- name: g2_research_v1_qa_busy_s41
+  purpose: Useful text tasks with saved outputs and reference IDs
+  workload_seconds: 1800
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: llm
+      seed: 41
+      gpu: 1
+      family: qa
+      output_tokens: 128
+      load: busy
+  workload: pai-research signal
+  server: qwen7b
+- name: g2_research_v1_summary_low_s41
+  purpose: Useful text tasks with saved outputs and reference IDs
+  workload_seconds: 1800
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: llm
+      seed: 41
+      gpu: 1
+      family: summary
+      output_tokens: 512
+      load: low
+  workload: pai-research signal
+  server: qwen7b
+- name: g2_research_v1_summary_busy_s41
+  purpose: Useful text tasks with saved outputs and reference IDs
+  workload_seconds: 1800
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: llm
+      seed: 41
+      gpu: 1
+      family: summary
+      output_tokens: 512
+      load: busy
+  workload: pai-research signal
+  server: qwen7b
+- name: g2_research_v1_code_low_s41
+  purpose: Useful text tasks with saved outputs and reference IDs
+  workload_seconds: 1800
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: llm
+      seed: 41
+      gpu: 1
+      family: code
+      output_tokens: 512
+      load: low
+  workload: pai-research signal
+  server: qwen7b
+- name: g2_research_v1_code_busy_s41
+  purpose: Useful text tasks with saved outputs and reference IDs
+  workload_seconds: 1800
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: llm
+      seed: 41
+      gpu: 1
+      family: code
+      output_tokens: 512
+      load: busy
+  workload: pai-research signal
+  server: qwen7b
+- name: g2_research_v1_embedding_b1_s41
+  purpose: E5 question-to-passage retrieval
+  workload_seconds: 900
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: embedding
+      seed: 41
+      gpu: 1
+      batch: 1
+  workload: pai-research signal
+- name: g2_research_v1_embedding_b16_s41
+  purpose: E5 question-to-passage retrieval
+  workload_seconds: 900
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: embedding
+      seed: 41
+      gpu: 1
+      batch: 16
+  workload: pai-research signal
+- name: g2_research_v1_embedding_b64_s41
+  purpose: E5 question-to-passage retrieval
+  workload_seconds: 900
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: embedding
+      seed: 41
+      gpu: 1
+      batch: 64
+  workload: pai-research signal
+- name: g2_research_v1_vision_b1_s41
+  purpose: CIFAR-10 classification with a prepared ResNet-18
+  workload_seconds: 900
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: vision
+      seed: 41
+      gpu: 1
+      batch: 1
+  workload: pai-research signal
+- name: g2_research_v1_vision_b32_s41
+  purpose: CIFAR-10 classification with a prepared ResNet-18
+  workload_seconds: 900
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: vision
+      seed: 41
+      gpu: 1
+      batch: 32
+  workload: pai-research signal
+- name: g2_research_v1_vision_b128_s41
+  purpose: CIFAR-10 classification with a prepared ResNet-18
+  workload_seconds: 900
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: vision
+      seed: 41
+      gpu: 1
+      batch: 128
+  workload: pai-research signal
+- name: g2_research_v1_train_b32_s41
+  purpose: Twenty CIFAR-10 training epochs or the one-hour bound
+  workload_seconds: 3600
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: train
+      seed: 41
+      gpu: 1
+      batch: 32
+      epochs: 20
+  workload: pai-research signal
+- name: g2_research_v1_train_b128_s41
+  purpose: Twenty CIFAR-10 training epochs or the one-hour bound
+  workload_seconds: 3600
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: train
+      seed: 41
+      gpu: 1
+      batch: 128
+      epochs: 20
+  workload: pai-research signal
+- name: g2_research_v1_forecast_lstm_s41
+  purpose: Next-day electricity forecasting; train 2012, validate 2013, test 2014
+  workload_seconds: 3600
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: forecast
+      seed: 41
+      gpu: 1
+      architecture: lstm
+      batch: 32
+      epochs: 20
+  workload: pai-research signal
+- name: g2_research_v1_forecast_transformer_s41
+  purpose: Next-day electricity forecasting; train 2012, validate 2013, test 2014
+  workload_seconds: 3600
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: forecast
+      seed: 41
+      gpu: 1
+      architecture: transformer
+      batch: 32
+      epochs: 20
+  workload: pai-research signal
+- name: g2_research_v1_checkpoint_0s_s41
+  purpose: Compare training with and without periodic full-state checkpoints
+  workload_seconds: 1800
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: train
+      seed: 41
+      gpu: 1
+      batch: 32
+      epochs: 100000
+      checkpoint_sec: 0
+  workload: pai-research signal
+- name: g2_research_v1_checkpoint_300s_s41
+  purpose: Compare training with and without periodic full-state checkpoints
+  workload_seconds: 1800
+  config: research.yaml
+  gpu_indices:
+  - 1
+  research:
+    actors:
+    - kind: train
+      seed: 41
+      gpu: 1
+      batch: 32
+      epochs: 100000
+      checkpoint_sec: 300
+  workload: pai-research signal
+- name: g2_research_v1_four_synchronized_s41
+  purpose: Four useful inference workers with synchronized, independent or staggered bursts
+  workload_seconds: 2700
+  config: research.yaml
+  gpu_indices:
+  - 0
+  - 1
+  - 2
+  - 3
+  research:
+    actors:
+    - kind: vision
+      seed: 41
+      gpu: 0
+      batch: 32
+      active_seconds: 30
+      cycle_seconds: 60
+      delay_s: 0
+      jitter_seconds: 0
+    - kind: vision
+      seed: 41
+      gpu: 1
+      batch: 32
+      active_seconds: 30
+      cycle_seconds: 60
+      delay_s: 0
+      jitter_seconds: 0
+    - kind: vision
+      seed: 41
+      gpu: 2
+      batch: 32
+      active_seconds: 30
+      cycle_seconds: 60
+      delay_s: 0
+      jitter_seconds: 0
+    - kind: vision
+      seed: 41
+      gpu: 3
+      batch: 32
+      active_seconds: 30
+      cycle_seconds: 60
+      delay_s: 0
+      jitter_seconds: 0
+  workload: pai-research signal
+- name: g2_research_v1_four_independent_s41
+  purpose: Four useful inference workers with synchronized, independent or staggered bursts
+  workload_seconds: 2700
+  config: research.yaml
+  gpu_indices:
+  - 0
+  - 1
+  - 2
+  - 3
+  research:
+    actors:
+    - kind: vision
+      seed: 41
+      gpu: 0
+      batch: 32
+      active_seconds: 30
+      cycle_seconds: 60
+      delay_s: 0
+      jitter_seconds: 15
+    - kind: vision
+      seed: 42
+      gpu: 1
+      batch: 32
+      active_seconds: 30
+      cycle_seconds: 60
+      delay_s: 11
+      jitter_seconds: 15
+    - kind: vision
+      seed: 43
+      gpu: 2
+      batch: 32
+      active_seconds: 30
+      cycle_seconds: 60
+      delay_s: 22
+      jitter_seconds: 15
+    - kind: vision
+      seed: 44
+      gpu: 3
+      batch: 32
+      active_seconds: 30
+      cycle_seconds: 60
+      delay_s: 3
+      jitter_seconds: 15
+  workload: pai-research signal
+- name: g2_research_v1_four_staggered_s41
+  purpose: Four useful inference workers with synchronized, independent or staggered bursts
+  workload_seconds: 2700
+  config: research.yaml
+  gpu_indices:
+  - 0
+  - 1
+  - 2
+  - 3
+  research:
+    actors:
+    - kind: vision
+      seed: 41
+      gpu: 0
+      batch: 32
+      active_seconds: 30
+      cycle_seconds: 60
+      delay_s: 0
+      jitter_seconds: 0
+    - kind: vision
+      seed: 41
+      gpu: 1
+      batch: 32
+      active_seconds: 30
+      cycle_seconds: 60
+      delay_s: 15
+      jitter_seconds: 0
+    - kind: vision
+      seed: 41
+      gpu: 2
+      batch: 32
+      active_seconds: 30
+      cycle_seconds: 60
+      delay_s: 30
+      jitter_seconds: 0
+    - kind: vision
+      seed: 41
+      gpu: 3
+      batch: 32
+      active_seconds: 30
+      cycle_seconds: 60
+      delay_s: 45
+      jitter_seconds: 0
+  workload: pai-research signal
+- name: g2_research_v1_four_mixed_s41
+  purpose: Concurrent text, retrieval, vision inference and electricity model training
+  workload_seconds: 2700
+  config: research.yaml
+  gpu_indices:
+  - 0
+  - 1
+  - 2
+  - 3
+  research:
+    actors:
+    - kind: vision
+      seed: 41
+      gpu: 0
+      batch: 32
+    - kind: llm
+      seed: 41
+      gpu: 1
+      family: qa
+      load: busy
+    - kind: embedding
+      seed: 41
+      gpu: 2
+      batch: 16
+    - kind: forecast
+      seed: 41
+      gpu: 3
+      architecture: lstm
+      epochs: 20
+  workload: pai-research signal
+  server: qwen7b
+- name: g2_research_v1_azure_conv_busy6h_d1
+  purpose: Production arrival and paired token-length replay; synthetic content
+  config: research.yaml
+  gpu_indices:
+  - 1
+  workload_seconds: 21600
+  server: qwen7b
+  workload: nhpp-load --url {server.url} --model Qwen/Qwen2.5-7B-Instruct --trace /srv/pai/traces/AzureLLMInferenceTrace_conv_1week.csv --trace-format azure
+    --trace-mode replay --day 1 --hours 6 --compress 1 --rate-scale 1 --context-tokens 4096 --require-full-window --timeout 90 --max-inflight 4 --seed 17
+    --plan-cache /srv/pai/research/plans/azure_conv_busy6h.json --busiest-window
+- name: g2_research_v1_azure_code_busy6h_d1
+  purpose: Production arrival and paired token-length replay; synthetic content
+  config: research.yaml
+  gpu_indices:
+  - 1
+  workload_seconds: 21600
+  server: qwen7b
+  workload: nhpp-load --url {server.url} --model Qwen/Qwen2.5-7B-Instruct --trace /srv/pai/traces/AzureLLMInferenceTrace_code_1week.csv --trace-format azure
+    --trace-mode replay --day 1 --hours 6 --compress 1 --rate-scale 1 --context-tokens 4096 --require-full-window --timeout 90 --max-inflight 4 --seed 17
+    --plan-cache /srv/pai/research/plans/azure_code_busy6h.json --busiest-window
+- name: g2_research_v1_burstgpt_24h_d1
+  purpose: Production arrival and paired token-length replay; synthetic content
+  config: research.yaml
+  gpu_indices:
+  - 1
+  workload_seconds: 86400
+  server: qwen7b
+  workload: nhpp-load --url {server.url} --model Qwen/Qwen2.5-7B-Instruct --trace /srv/pai/traces/BurstGPT_without_fails_1_v2.0.csv --trace-format burstgpt
+    --trace-mode replay --day 1 --hours 24 --compress 1 --rate-scale 1 --context-tokens 4096 --require-full-window --timeout 90 --max-inflight 4 --seed
+    17 --plan-cache /srv/pai/research/plans/burstgpt_24h.json
+- name: g2_research_v1_mixed_24h
+  purpose: Long service-style mixture with explicit per-actor activity and idle windows
+  workload_seconds: 86400
+  config: research.yaml
+  gpu_indices:
+  - 0
+  - 1
+  - 2
+  - 3
+  research:
+    actors:
+    - kind: vision
+      seed: 17
+      gpu: 0
+      batch: 32
+      active_seconds: 900
+      cycle_seconds: 1200
+    - kind: llm
+      seed: 17
+      gpu: 1
+      family: qa
+      load: busy
+    - kind: embedding
+      seed: 17
+      gpu: 2
+      batch: 16
+      active_seconds: 900
+      cycle_seconds: 1800
+    - kind: forecast
+      seed: 17
+      gpu: 3
+      architecture: transformer
+      epochs: 20
+      active_seconds: 3600
+      cycle_seconds: 7200
+  workload: pai-research signal
+  server: qwen7b

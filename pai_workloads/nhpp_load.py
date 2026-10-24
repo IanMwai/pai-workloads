@@ -158,6 +158,12 @@ async def run(args, lam, tokens, arrivals: list[float], *, clock=None, sleep=Non
     log_path = args.log or default_log_path()
     log_path.parent.mkdir(parents=True, exist_ok=True)
     write_workload_meta(args, len(arrivals), log_path)
+    if os.environ.get("PAI_RESEARCH_ASSETS") and os.environ.get("PAI_RUN_DIR"):
+        import shutil
+        root = Path(os.environ["PAI_RESEARCH_ASSETS"])
+        destination = Path(os.environ["PAI_RUN_DIR"]) / "workload"
+        for name in ("assets.lock.json", "calibration.json"):
+            shutil.copyfile(root / name, destination / name)
     duration = args.hours * 3600 / args.compress
     requests = args._requests
     with open(log_path, 'w') as log:
@@ -224,6 +230,9 @@ def write_workload_meta(args, n_arrivals: int, log_path: Path) -> Path | None:
         return None
     meta = {
         "workload": "nhpp-load",
+        "gpu_assignment": json.loads(os.environ.get("PAI_GPU_ASSIGNMENT", "null")),
+        "experiment_fingerprint": os.environ.get("PAI_RESEARCH_FINGERPRINT"),
+        "purpose": os.environ.get("PAI_RESEARCH_PURPOSE"),
         "workload_version": "0.2.0",
         "type": "inference",
         "model": args.model,
@@ -272,6 +281,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="trace input + output token budget; must match the server")
     p.add_argument("--require-full-window", action="store_true",
                    help="fail unless the observed trace span brackets the requested window")
+    p.add_argument("--busiest-window", action="store_true", help="Select the busiest whole-hour window within the chosen day")
+    p.add_argument("--plan-cache", type=Path, help="Reuse a checksummed replay plan prepared by an offline dry run")
     p.add_argument("--day", type=int, default=0, help="which day of the trace to replay (0 = first)")
     p.add_argument("--rate-scale", type=float, default=1.0, help="multiply the trace's rate (before --compress)")
     p.add_argument("--hours", type=float, default=24.0, help="experiment-time length")
@@ -301,6 +312,8 @@ def validate_args(args):
     if not (math.isfinite(args.base_rate) and math.isfinite(args.peak_rate) and
             0 <= args.base_rate <= args.peak_rate and math.isfinite(args.peak_hour)):
         raise ValueError('sinusoidal rates must be finite and satisfy 0 <= base <= peak')
+    if (args.busiest_window or args.plan_cache) and not args.trace:
+        raise ValueError("--busiest-window and --plan-cache require --trace")
     if args.require_full_window and not args.trace:
         raise ValueError('--require-full-window needs --trace')
 
@@ -310,7 +323,20 @@ def plan(args):
     rng = random.Random(args.seed)
     tokens = None
     if args.trace:
-        rows, meta = read_trace(args.trace, args.day, args.hours, args.trace_format, args.require_full_window)
+        from .research_assets import digest, write_json
+        signature = {k: str(getattr(args, k)) for k in ('trace','day','hours','trace_format','require_full_window',
+                     'busiest_window','trace_mode','rate_scale','compress','seed','context_tokens','max_tokens')}
+        if args.plan_cache and args.plan_cache.exists():
+            cached = json.loads(args.plan_cache.read_text())
+            if cached['signature'] != signature or cached['trace']['source_sha256'] != digest(args.trace):
+                raise ValueError('Replay plan cache no longer matches source/options; remove it and repeat offline preflight')
+            args._requests = cached['requests']; args._summary = cached['summary']; args._trace_meta = cached['trace']
+            print(f"[nhpp] using verified replay plan {args.plan_cache}")
+            rates = cached['rates_rps_per_minute']
+            def cached_rate(t):
+                return rates[min(int(t // 60), len(rates)-1)] if 0 <= t < args.hours*3600 else 0.0
+            return cached_rate, None, [r['planned_s'] for r in args._requests]
+        rows, meta = read_trace(args.trace, args.day, args.hours, args.trace_format, args.require_full_window, args.busiest_window)
         lam_exp = rate_profile(rows, args.hours, args.rate_scale)
         tokens = [(r['prompt_tokens'], r['output_tokens']) for r in rows]
         if args.trace_mode == 'replay':
@@ -338,6 +364,9 @@ def plan(args):
                          clipping_reasons=[]) for t in arrivals]
     args._requests = requests
     args._summary = describe_requests(requests, args.hours, args.compress)
+    if args.trace and args.plan_cache:
+        write_json(args.plan_cache, {'signature':signature,'trace':args._trace_meta,'requests':requests,'summary':args._summary,
+                                     'rates_rps_per_minute':[lam_exp(t*60) for t in range(math.ceil(args.hours*60))]})
     return lam_exp, tokens, [r['planned_s'] for r in requests]
 
 

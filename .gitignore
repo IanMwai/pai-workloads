@@ -13,3 +13,6 @@ dist/
 # traces and request logs stay out of git
 *.csv
 *.jsonl
+
+# Keep the research runtime separate from the working vLLM environment
+.research-venv/

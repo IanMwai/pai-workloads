@@ -374,3 +374,9 @@ Run `python -m pytest tests`. Tests use small synthetic CSVs and mocked
 servers/clocks, so they do not need GPUs, the DAQ, or a day of wall time.
 New workloads should support a no-hardware dry run and keep their logs
 under `$PAI_RUN_DIR/workload/` when launched through `pai`.
+
+## Collect a broader research dataset
+
+After the 12-hour ramp passes, `campaigns/gamma2-research.yaml` collects useful text, retrieval, vision, training and electricity forecasting workloads, followed by production trace replay and mixed services. The schedule spans about five days before preparation, finalization and transfer time. It records only the GPUs assigned to each run and saves data for later analysis; it does not generate a report.
+
+Follow [the research collection workflow](docs/gamma2-research.md) for the separate environment, pinned assets, physical GPU-to-DAQ mapping, calibration and short live checks. Start collection explicitly with `deploy/run-gamma2-research-service.sh` after those checks pass. Restarting that service resumes completed experiment definitions; it stops on a failed workload or measurement.

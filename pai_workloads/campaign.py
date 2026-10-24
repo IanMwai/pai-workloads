@@ -74,6 +74,8 @@ def load_campaign(path: Path) -> dict:
     data.setdefault("pipeline", ".")
     seen = set()
     for i, run in enumerate(data["runs"]):
+        if run.get("research"):
+            run.setdefault("workload", "pai-research signal")
         for key in ("name", "workload"):
             if not run.get(key):
                 sys.exit(f"{path}: runs[{i}] needs '{key}'")
@@ -85,6 +87,30 @@ def load_campaign(path: Path) -> dict:
             value = float(run["workload_seconds"])
             if not math.isfinite(value) or value <= 0:
                 sys.exit(f"{path}: workload_seconds must be finite and positive")
+        if data.get("research_assets"):
+            import math
+            actors = run.get("research", {}).get("actors", [])
+            assigned = run.get("gpu_indices", [])
+            if not assigned or len(set(assigned)) != len(assigned) or any(type(g) is not int or g not in range(4) for g in assigned):
+                sys.exit(f"{path}: distinct physical gpu_indices in 0..3 are required")
+            if actors and set(a["gpu"] for a in actors) != set(assigned):
+                sys.exit(f"{path}: measured GPUs must exactly match actor assignments")
+            for actor in actors:
+                if actor.get("kind") not in ("idle", "llm", "embedding", "vision", "train", "forecast"):
+                    sys.exit(f"{path}: unsupported research actor kind")
+                if not isinstance(actor.get("seed"), int):
+                    sys.exit(f"{path}: actor seed must be an integer")
+                for key in ("batch", "epochs", "cycle_seconds", "active_seconds"):
+                    if key in actor and (not math.isfinite(float(actor[key])) or actor[key] <= 0):
+                        sys.exit(f"{path}: actor {key} must be finite and positive")
+                if actor.get("active_seconds", 0) > actor.get("cycle_seconds", float("inf")):
+                    sys.exit(f"{path}: active_seconds must fit within cycle_seconds")
+            if run.get("server"):
+                server_gpus = data["servers"].get(run["server"], {}).get("gpu_indices", [])
+                if not set(server_gpus).issubset(assigned):
+                    sys.exit(f"{path}: server GPUs must be measured as part of the run")
+            if not math.isfinite(float(run.get("workload_seconds", 0))) or run.get("workload_seconds", 0) <= 0:
+                sys.exit(f"{path}: research runs need a finite workload_seconds")
         if run.get("server") and run["server"] not in data["servers"]:
             sys.exit(f"{path}: run {run['name']!r} uses unknown server {run['server']!r}")
     return data
@@ -101,6 +127,11 @@ def expand_workload(run: dict, server: dict | None) -> list[str]:
 
 def pai_command(campaign: dict, run: dict, workload: list[str]) -> list[str]:
     cmd = ["pai", "hardware", "--name", run["name"]]
+    if campaign.get("research_assets"):
+        from .research import mapped_gpus
+        rows = mapped_gpus(campaign["gpu_map"], run["gpu_indices"])
+        cmd += ["--gpus", ",".join(r["daq_label"] for r in rows),
+                "--nvml-gpus", ",".join(r["uuid"] for r in rows)]
     if run.get("config"):
         cmd += ["--config", str(Path(campaign["pipeline"]) / "configs" / run["config"])]
     if run.get("test"):
@@ -130,6 +161,8 @@ class Server:
 
     def start(self, log_dir: Path) -> None:
         if self.is_ready():
+            if self.spec.get("refuse_existing"):
+                raise RuntimeError("Research collection requires an owned server; stop the existing server first")
             print(f"[campaign] server {self.name} already answering at {self.spec['url']}")
             return
         log_dir.mkdir(parents=True, exist_ok=True)
@@ -198,9 +231,10 @@ def previous_success(record: dict) -> bool:
 
 def run_one(campaign: dict, run: dict, env: dict, log) -> dict:
     server_spec = campaign["servers"].get(run.get("server")) if run.get("server") else None
-    workload = expand_workload(run, server_spec)
+    workload = run.get("_prepared_workload") or expand_workload(run, server_spec)
     cmd = pai_command(campaign, run, workload)
     rec = {"name": run["name"], "started": dt.datetime.now(dt.timezone.utc).isoformat(), "command": cmd}
+    if run.get("_fingerprint"): rec["fingerprint"] = run["_fingerprint"]
     print(f"[campaign] >>> {run['name']}: {' '.join(shlex.quote(c) for c in cmd)}")
     run_dir = None
     proc = None
@@ -266,7 +300,15 @@ def cmd_run(args) -> int:
         if only and run["name"] not in only:
             continue
         prev = done.get(run["name"])
-        if prev and previous_success(prev) and not args.rerun:
+        same_definition = True
+        if campaign.get("research_assets"):
+            from .research import fingerprint
+            try: run["_fingerprint"] = fingerprint(campaign, run)
+            except (OSError, ValueError) as exc:
+                print(f"[campaign] research inputs are not prepared: {exc}")
+                return 2
+            same_definition = bool(prev and prev.get("fingerprint") == run["_fingerprint"])
+        if prev and same_definition and previous_success(prev) and not args.rerun:
             print(f"[campaign] skip {run['name']}: completed {prev.get('ended', '')[:19]} ({prev.get('run_dir')})")
             continue
         plan.append(run)
@@ -300,6 +342,13 @@ def cmd_run(args) -> int:
     env = dict(os.environ)
     if campaign.get("gpu_index") is not None:
         env["CUDA_VISIBLE_DEVICES"] = str(campaign["gpu_index"])
+    if campaign.get("research_assets"):
+        from .research import preflight
+        try:
+            preflight(campaign, plan, hardware=not args.dry_run)
+        except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as exc:
+            print(f"[campaign] research preflight failed: {exc}; no measurements started")
+            return 2
     if campaign.get("preflight_traces"):
         # Validate all selected traces before starting a server or any DAQ run.
         for run in plan:
@@ -326,7 +375,15 @@ def cmd_run(args) -> int:
               f"CUDA_VISIBLE_DEVICES={env.get('CUDA_VISIBLE_DEVICES', '(unset)')}; log {log_path}")
         return 0
 
-    servers = {name: Server(name, spec, env) for name, spec in campaign["servers"].items()}
+    servers = {}
+    for name, spec in campaign["servers"].items():
+        server_env = dict(env)
+        if campaign.get("research_assets"):
+            from .research import mapped_gpus
+            rows = mapped_gpus(campaign["gpu_map"], spec["gpu_indices"])
+            server_env["CUDA_VISIBLE_DEVICES"] = ",".join(row["uuid"] for row in rows)
+            spec = dict(spec, refuse_existing=True)
+        servers[name] = Server(name, spec, server_env)
     current: Server | None = None
     failures = 0
     attempted = 0
@@ -334,6 +391,18 @@ def cmd_run(args) -> int:
         try:
             for i, run in enumerate(plan):
                 attempted += 1
+                if campaign.get("reclaim_verified_spool"):
+                    from .research import reclaim_spools
+                    try:
+                        reclaim_spools(done.values())
+                        for previous in done.values():
+                            if previous.get("spool_reclaimed") and not previous.get("_reclamation_logged"):
+                                log.write(json.dumps({k:v for k,v in previous.items() if not k.startswith("_")}) + "\n")
+                                log.flush(); previous["_reclamation_logged"] = True
+                    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                        print(f"[campaign] verified spool cleanup failed: {exc}; stopping")
+                        failures += 1
+                        break
                 wanted = servers.get(run["server"]) if run.get("server") else None
                 if current is not None and current is not wanted:
                     current.stop()
@@ -351,7 +420,29 @@ def cmd_run(args) -> int:
                             break
                         continue
                     current = wanted
-                rec = run_one(campaign, run, env, log)
+                session = None
+                run_env = env
+                try:
+                    if campaign.get("research_assets"):
+                        from .research import Session, mapped_gpus
+                        rows = mapped_gpus(campaign["gpu_map"], run["gpu_indices"])
+                        run_env = dict(env, CUDA_VISIBLE_DEVICES=",".join(row["uuid"] for row in rows),
+                                       PAI_GPU_ASSIGNMENT=json.dumps(rows),
+                                       PAI_RESEARCH_FINGERPRINT=run["_fingerprint"],
+                                       PAI_RESEARCH_ASSETS=campaign["research_assets"],
+                                       PAI_RESEARCH_PURPOSE=run.get("purpose", ""))
+                        if run.get("research"):
+                            session = Session(campaign, run, log_dir)
+                            run["_prepared_workload"] = session.workload()
+                    rec = run_one(campaign, run, run_env, log)
+                except (RuntimeError, OSError, ValueError) as exc:
+                    rec = {"name": run["name"], "exit": 1, "error": str(exc), "acquisition_status": "not_started"}
+                    log.write(json.dumps(rec) + "\n"); log.flush()
+                    print(f"[campaign] preparation failed: {exc}")
+                finally:
+                    if session is not None: session.close()
+                    run.pop("_prepared_workload", None)
+                done[run["name"]] = rec
                 if rec["exit"] != 0:
                     failures += 1
                     if rec["exit"] == 130 or campaign.get("stop_on_failure") or (

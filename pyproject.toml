@@ -11,11 +11,13 @@ dependencies = ["pyyaml"]
 
 [project.optional-dependencies]
 dev = ["pytest"]
+research = ["numpy", "pandas", "torch", "torchvision", "transformers", "datasets", "huggingface-hub"]
 
 [project.scripts]
 nhpp-load = "pai_workloads.nhpp_load:main"
 pai-campaign = "pai_workloads.campaign:main"
 burn = "pai_workloads.burn:main"
+pai-research = "pai_workloads.research:main"
 
 [tool.setuptools]
 packages = ["pai_workloads"]
