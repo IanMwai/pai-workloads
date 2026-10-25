@@ -10,7 +10,7 @@ preflight_traces: true
 reclaim_verified_spool: true
 servers:
   qwen7b:
-    command: vllm serve /srv/pai/research/models/qwen --served-model-name Qwen/Qwen2.5-7B-Instruct --dtype half --max-model-len 4096 --disable-prefix-caching
+    command: vllm serve /srv/pai/research/models/qwen --served-model-name Qwen/Qwen2.5-7B-Instruct --dtype half --max-model-len 4096 --no-enable-prefix-caching
       --port 8001
     url: http://127.0.0.1:8001/v1
     ready_timeout_sec: 900

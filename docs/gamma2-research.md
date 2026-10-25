@@ -79,7 +79,7 @@ Start the pinned Qwen model for calibration, in its own terminal:
 CUDA_VISIBLE_DEVICES=1 /opt/vllm/bin/vllm serve \
   /srv/pai/research/models/qwen \
   --served-model-name Qwen/Qwen2.5-7B-Instruct \
-  --dtype half --max-model-len 4096 --disable-prefix-caching --port 8001
+  --dtype half --max-model-len 4096 --no-enable-prefix-caching --port 8001
 ```
 
 Wait for the API to be ready. In another terminal:

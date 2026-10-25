@@ -58,7 +58,7 @@ def test_campaign_has_all_families_distinct_seeds_and_bounded_windows():
             assert '--day 1' in run['workload'] and '--plan-cache' in run['workload']
     assert kinds=={'idle','llm','embedding','vision','train','forecast'}
     for seed in (17,29,41):assert any(name.endswith(f'_s{seed}') for name in names)
-    assert '--disable-prefix-caching' in camp['servers']['qwen7b']['command']
+    assert '--no-enable-prefix-caching' in camp['servers']['qwen7b']['command']
 
 
 def test_actor_cannot_run_on_unmeasured_gpu(tmp_path):
