@@ -327,3 +327,43 @@ def test_short_trace_run_end_to_end_with_mock_http(tmp_path, monkeypatch, server
     assert rows[-1]['summary']['err'] == int(server_fails)
     meta = json.loads((tmp_path/'measurement/workload/meta.json').read_text())
     assert meta['trace']['source_sha256'] == hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def test_router_least_loaded_and_round_robin():
+    router = nhpp.Router(3)
+    assert [router.pick(i) for i in range(3)] == [0, 1, 2]
+    router.done(1)
+    assert router.pick(3) == 1
+    rr = nhpp.Router(3, 'round-robin')
+    assert [rr.pick(i) for i in range(5)] == [0, 1, 2, 0, 1]
+
+
+def test_several_urls_spread_requests_and_record_the_server(tmp_path, monkeypatch):
+    path = trace_file(tmp_path, [['2024-05-10 00:00:00.001', 20, 10], ['2024-05-10 00:00:00.002', 20, 10],
+                                 ['2024-05-10 00:00:00.003', 20, 10], ['2024-05-10 00:00:00.004', 20, 10]])
+    calls = []
+    def post(url, payload, timeout):
+        calls.append(url)
+        if url.endswith('/tokenize'):
+            return {'tokens': [1, 2, 3]}
+        return {'choices': [{'text': 'ok'}], 'usage': {'prompt_tokens': 20, 'completion_tokens': 10}}
+    monkeypatch.setattr(nhpp, 'post_json', post)
+    monkeypatch.setenv('PAI_RUN_DIR', str(tmp_path / 'measurement'))
+    log = tmp_path / 'multi.jsonl'
+    rc = nhpp.main(['--trace', str(path), '--hours', str(.02 / 3600), '--model', 'qwen', '--log', str(log),
+                    '--url', 'http://a:8001/v1', '--url', 'http://b:8002/v1', '--routing', 'round-robin'])
+    assert rc == 0
+    assert calls[0] == 'http://a:8001/tokenize'
+    rows = [json.loads(s) for s in log.read_text().splitlines()][1:-1]
+    assert [r['server'] for r in rows] == [0, 1, 0, 1]
+    assert {r['server_url'] for r in rows} == {'http://a:8001/v1', 'http://b:8002/v1'}
+    summary = json.loads(log.read_text().splitlines()[-1])['summary']
+    assert [s['ok'] for s in summary['per_server']] == [2, 2]
+    meta = json.loads((tmp_path / 'measurement/workload/meta.json').read_text())
+    assert meta['n_servers'] == 2 and meta['max_inflight_total'] == 2 * meta['max_inflight_per_server']
+    assert meta['server_urls'] == ['http://a:8001/v1', 'http://b:8002/v1']
+
+
+def test_single_url_still_default():
+    args = arguments()
+    assert nhpp.server_urls(args) == ['http://127.0.0.1:8001/v1']

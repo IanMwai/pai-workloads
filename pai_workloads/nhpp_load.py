@@ -5,6 +5,13 @@ Trace replay preserves recorded offsets and each request's token-length pair.
 Content is synthetic; original model semantics, sessions, and cache reuse are
 not reproduced. Use --trace-mode poisson to resample per-minute trace rates.
 --dry-run validates and describes a plan without contacting a server.
+
+Several --url flags spread the requests over several servers (one per GPU),
+each with its own --max-inflight cap. Every request records the server that
+served it, so it can be matched to that GPU's power trace. --routing
+least-loaded (default) sends each arrival to the server with the fewest
+unfinished requests; round-robin sends request i to server i mod N, the same
+assignment on every rerun.
 """
 from __future__ import annotations
 
@@ -107,8 +114,46 @@ def tokenize_pool(args):
         raise ValueError(f'Trace replay requires the server /tokenize endpoint: {exc}') from exc
 
 
-async def fire(i, request, start_mono, args, token_pool, sem, log, stats, clock=None):
+def server_urls(args) -> list[str]:
+    """Every server the requests go to (one --url, or several)."""
+    return list(getattr(args, 'urls', None) or [args.url])
+
+
+class _UrlAction(argparse.Action):
+    """--url may repeat; ``args.url`` stays the first one (tokenize, old callers)."""
+    def __call__(self, parser, namespace, values, option_string=None):
+        urls = list(getattr(namespace, 'urls', None) or [])
+        urls.append(values)
+        namespace.urls = urls
+        namespace.url = urls[0]
+
+
+class Router:
+    """Chooses the server for each arrival and tracks unfinished requests."""
+    def __init__(self, n: int, mode: str = 'least-loaded'):
+        self.n, self.mode = n, mode
+        self.load = [0] * n
+        self.next = 0
+
+    def pick(self, i: int) -> int:
+        if self.mode == 'round-robin' or self.n == 1:
+            choice = i % self.n
+        else:
+            # Fewest unfinished requests; ties rotate so idle servers share evenly.
+            low = min(self.load)
+            tied = [k for k in range(self.n) if self.load[k] == low]
+            choice = min(tied, key=lambda k: (k - self.next) % self.n)
+            self.next = (choice + 1) % self.n
+        self.load[choice] += 1
+        return choice
+
+    def done(self, k: int) -> None:
+        self.load[k] -= 1
+
+
+async def fire(i, request, start_mono, args, token_pool, sem, log, stats, clock=None, server=0, router=None):
     monotonic = clock or time.monotonic
+    url = server_urls(args)[server]
     planned = request['planned_s']
     p_tok, o_tok = request['submitted_prompt_tokens'], request['submitted_output_tokens']
     # Per-request seeds make content independent of concurrent task ordering.
@@ -124,23 +169,31 @@ async def fire(i, request, start_mono, args, token_pool, sem, log, stats, clock=
     rec = dict(request, id=i, prompt_tokens_req=p_tok, max_tokens=o_tok,
                original_prompt_tokens=request['prompt_tokens'],
                original_output_tokens=request['output_tokens'],
-               content='synthetic', timestamp_fidelity=args.trace_mode if args.trace else 'poisson')
+               content='synthetic', timestamp_fidelity=args.trace_mode if args.trace else 'poisson',
+               server=server, server_url=url)
     async with sem:
         t_send = monotonic()
         rec['queued_s'] = max(0.0, t_send - (start_mono + planned))
         rec['sent_s'] = t_send - start_mono
         rec['sent'] = dt.datetime.now(dt.timezone.utc).isoformat()
         try:
-            data = await asyncio.to_thread(post_json, args.url.rstrip('/') + endpoint, payload, args.timeout)
+            data = await asyncio.to_thread(post_json, url.rstrip('/') + endpoint, payload, args.timeout)
             if not isinstance(data, dict) or data.get('error') or not data.get('choices'):
                 raise ValueError(f'invalid completion response: {str(data)[:160]}')
             usage = data.get('usage', {})
             rec.update(status='ok', prompt_tokens=usage.get('prompt_tokens'),
                        completion_tokens=usage.get('completion_tokens'))
             stats['ok'] += 1
+            if 'per_server' in stats:
+                stats['per_server'][server]['ok'] += 1
         except (OSError, ValueError, TypeError) as exc:
             rec.update(status='error', error=str(exc)[:300])
             stats['err'] += 1
+            if 'per_server' in stats:
+                stats['per_server'][server]['err'] += 1
+        finally:
+            if router is not None:
+                router.done(server)
         t_done = monotonic()
         rec['done_s'] = t_done - start_mono
         rec['done'] = dt.datetime.now(dt.timezone.utc).isoformat()
@@ -153,8 +206,12 @@ async def run(args, lam, tokens, arrivals: list[float], *, clock=None, sleep=Non
     monotonic = clock or time.monotonic
     wait = sleep or asyncio.sleep
     token_pool = await asyncio.to_thread(tokenize_pool, args) if args.trace else None
-    sem = asyncio.Semaphore(args.max_inflight)
+    urls = server_urls(args)
+    sems = [asyncio.Semaphore(args.max_inflight) for _ in urls]
+    router = Router(len(urls), getattr(args, 'routing', 'least-loaded'))
     stats = {'ok': 0, 'err': 0}
+    if len(urls) > 1:
+        stats['per_server'] = [{'url': u, 'ok': 0, 'err': 0} for u in urls]
     log_path = args.log or default_log_path()
     log_path.parent.mkdir(parents=True, exist_ok=True)
     write_workload_meta(args, len(arrivals), log_path)
@@ -189,7 +246,13 @@ async def run(args, lam, tokens, arrivals: list[float], *, clock=None, sleep=Non
                     await wait(delay)
                 if task_errors:
                     raise task_errors[0]
-                task = asyncio.create_task(fire(i, request, start_mono, args, token_pool, sem, log, stats, clock=monotonic))
+                k = router.pick(i)
+                if len(urls) > 1:
+                    task = asyncio.create_task(fire(i, request, start_mono, args, token_pool, sems[k], log, stats,
+                                                    clock=monotonic, server=k, router=router))
+                else:
+                    task = asyncio.create_task(fire(i, request, start_mono, args, token_pool, sems[0], log, stats,
+                                                    clock=monotonic))
                 pending.add(task)
                 task.add_done_callback(finished)
                 # Yield even for simultaneous requests so finished work can be reaped.
@@ -209,6 +272,8 @@ async def run(args, lam, tokens, arrivals: list[float], *, clock=None, sleep=Non
         log.write(json.dumps({'summary': dict(stats, finished=dt.datetime.now(dt.timezone.utc).isoformat(),
                                              elapsed_s=monotonic() - start_mono)}) + '\n')
     print(f"[nhpp] done: {stats['ok']} ok, {stats['err']} errors; log: {log_path}")
+    for k, row in enumerate(stats.get('per_server', [])):
+        print(f"[nhpp]   server {k} ({row['url']}): {row['ok']} ok, {row['err']} errors")
     return 0 if stats['err'] == 0 else 2
 
 
@@ -237,6 +302,12 @@ def write_workload_meta(args, n_arrivals: int, log_path: Path) -> Path | None:
         "type": "inference",
         "model": args.model,
         "server_url": args.url,
+        "server_urls": server_urls(args),
+        "n_servers": len(server_urls(args)),
+        "routing": getattr(args, "routing", "least-loaded") if len(server_urls(args)) > 1 else None,
+        "max_inflight_per_server": args.max_inflight,
+        "max_inflight_total": args.max_inflight * len(server_urls(args)),
+        "server_layout": json.loads(os.environ.get("PAI_SERVER_LAYOUT", "null")),
         "profile": f"trace:{args.trace.name}" if args.trace else "sinusoid",
         "trace_day": args.day if args.trace else None,
         "rate_scale": args.rate_scale if args.trace else None,
@@ -269,7 +340,10 @@ def write_workload_meta(args, n_arrivals: int, log_path: Path) -> Path | None:
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--url", default="http://127.0.0.1:8001/v1", help="OpenAI-compatible base URL")
+    p.add_argument("--url", default="http://127.0.0.1:8001/v1", action=_UrlAction,
+                   help="OpenAI-compatible base URL; repeat for several servers (one per GPU)")
+    p.add_argument("--routing", choices=["least-loaded", "round-robin"], default="least-loaded",
+                   help="with several --url: which server gets each request")
     p.add_argument("--model", default="default", help="model name as the server reports it")
     src = p.add_mutually_exclusive_group()
     src.add_argument("--profile", choices=["sinusoid"], default="sinusoid")
@@ -292,7 +366,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--peak-hour", type=float, default=14.0, help="sinusoid: hour of the peak")
     p.add_argument("--prompt-tokens", type=int, default=256, help="prompt length when no trace")
     p.add_argument("--max-tokens", type=int, help="output length (sinusoid default: 128); optional explicit trace output cap")
-    p.add_argument("--max-inflight", type=int, default=64, help="client-side concurrency cap")
+    p.add_argument("--max-inflight", type=int, default=64, help="client-side concurrency cap, per server")
     p.add_argument("--timeout", type=float, default=600.0)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--log", type=Path, help="JSONL request log (default: $PAI_RUN_DIR/workload/...)")

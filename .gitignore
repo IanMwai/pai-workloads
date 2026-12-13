@@ -13,6 +13,10 @@ dist/
 # traces and request logs stay out of git
 *.csv
 *.jsonl
+# server and actor logs a campaign writes beside its file when no log dir is set
+*.log
+campaigns/servers/
+campaigns/actors/
 
 # Keep the research runtime separate from the working vLLM environment
 .research-venv/

@@ -1,0 +1,108 @@
+# The two Azure 2024 busy windows, served by four vLLM servers (one per GPU).
+#
+# Replayed against one GPU these traces never drain (conversation averages
+# 65 requests/s, code 16), so they were held out of gamma2-research. Here the
+# client spreads requests over four servers and logs which server (GPU)
+# served each one, so every request can be matched to that GPU's power trace.
+#
+# Stage "calibrate" (test runs, one hour each at the busiest hour of the day)
+# finds the largest conversation rate scale the four cards can serve: pick the
+# largest scale whose request log shows queued_s staying near zero (docs/azure4.md),
+# set it on g2_azure4_v1_conv_busy6h below, then run stage "collect".
+#
+#   pai-campaign run campaigns/gamma2-azure4.yaml --dry-run
+#   pai-campaign run campaigns/gamma2-azure4.yaml                # calibrate
+#   pai-campaign run campaigns/gamma2-azure4.yaml                # collect (after setting the scale)
+pipeline: /opt/pai/paihardware-gamma2
+research_assets: /srv/pai/research
+research_python: /opt/pai/pai-workloads/.research-venv/bin/python
+gpu_map: /srv/pai/research/gpu-map.json
+cooldown_sec: 600
+stop_on_failure: true
+stop_on_acquisition_error: true
+preflight_traces: true
+reclaim_verified_spool: true
+one_stage_at_a_time: true
+servers:
+  qwen7b_x4:
+    instances: 4
+    gpu_indices: [0, 1, 2, 3]
+    base_port: 8001          # 8000 is the dashboard
+    command: vllm serve /srv/pai/research/models/qwen --served-model-name Qwen/Qwen2.5-7B-Instruct --dtype half
+      --max-model-len 4096 --no-enable-prefix-caching --port {port}
+    url: http://127.0.0.1:{port}/v1
+    ready_timeout_sec: 900
+runs:
+# ---------------------------------------------------------------- calibrate
+- name: g2_azure4_calib_code_s1.0
+  stage: calibrate
+  test: true
+  purpose: Four-server capacity check, code trace at full rate, busiest hour
+  config: research.yaml
+  gpu_indices: [0, 1, 2, 3]
+  workload_seconds: 3600
+  server: qwen7b_x4
+  workload: nhpp-load {server.url_flags} --model Qwen/Qwen2.5-7B-Instruct --trace /srv/pai/traces/AzureLLMInferenceTrace_code_1week.csv
+    --trace-format azure --trace-mode replay --day 1 --hours 1 --compress 1 --rate-scale 1.0 --context-tokens 4096
+    --require-full-window --busiest-window --timeout 90 --max-inflight 4 --seed 17
+    --plan-cache /srv/pai/research/plans/azure4_calib_code_s1.0.json
+- name: g2_azure4_calib_conv_s0.3
+  stage: calibrate
+  test: true
+  purpose: Four-server capacity check, conversation trace, busiest hour
+  config: research.yaml
+  gpu_indices: [0, 1, 2, 3]
+  workload_seconds: 3600
+  server: qwen7b_x4
+  workload: nhpp-load {server.url_flags} --model Qwen/Qwen2.5-7B-Instruct --trace /srv/pai/traces/AzureLLMInferenceTrace_conv_1week.csv
+    --trace-format azure --trace-mode replay --day 1 --hours 1 --compress 1 --rate-scale 0.3 --context-tokens 4096
+    --require-full-window --busiest-window --timeout 90 --max-inflight 4 --seed 17
+    --plan-cache /srv/pai/research/plans/azure4_calib_conv_s0.3.json
+- name: g2_azure4_calib_conv_s0.4
+  stage: calibrate
+  test: true
+  purpose: Four-server capacity check, conversation trace, busiest hour
+  config: research.yaml
+  gpu_indices: [0, 1, 2, 3]
+  workload_seconds: 3600
+  server: qwen7b_x4
+  workload: nhpp-load {server.url_flags} --model Qwen/Qwen2.5-7B-Instruct --trace /srv/pai/traces/AzureLLMInferenceTrace_conv_1week.csv
+    --trace-format azure --trace-mode replay --day 1 --hours 1 --compress 1 --rate-scale 0.4 --context-tokens 4096
+    --require-full-window --busiest-window --timeout 90 --max-inflight 4 --seed 17
+    --plan-cache /srv/pai/research/plans/azure4_calib_conv_s0.4.json
+- name: g2_azure4_calib_conv_s0.5
+  stage: calibrate
+  test: true
+  purpose: Four-server capacity check, conversation trace, busiest hour
+  config: research.yaml
+  gpu_indices: [0, 1, 2, 3]
+  workload_seconds: 3600
+  server: qwen7b_x4
+  workload: nhpp-load {server.url_flags} --model Qwen/Qwen2.5-7B-Instruct --trace /srv/pai/traces/AzureLLMInferenceTrace_conv_1week.csv
+    --trace-format azure --trace-mode replay --day 1 --hours 1 --compress 1 --rate-scale 0.5 --context-tokens 4096
+    --require-full-window --busiest-window --timeout 90 --max-inflight 4 --seed 17
+    --plan-cache /srv/pai/research/plans/azure4_calib_conv_s0.5.json
+# ---------------------------------------------------------------- collect
+- name: g2_azure4_v1_code_busy6h_d1
+  stage: collect
+  purpose: Production arrival and paired token-length replay across four GPUs at the recorded rate; synthetic content
+  config: research.yaml
+  gpu_indices: [0, 1, 2, 3]
+  workload_seconds: 21600
+  server: qwen7b_x4
+  workload: nhpp-load {server.url_flags} --model Qwen/Qwen2.5-7B-Instruct --trace /srv/pai/traces/AzureLLMInferenceTrace_code_1week.csv
+    --trace-format azure --trace-mode replay --day 1 --hours 6 --compress 1 --rate-scale 1 --context-tokens 4096
+    --require-full-window --busiest-window --timeout 90 --max-inflight 4 --seed 17
+    --plan-cache /srv/pai/research/plans/azure4_code_busy6h.json
+- name: g2_azure4_v1_conv_busy6h_d1
+  stage: collect
+  purpose: Production arrival and paired token-length replay across four GPUs, rate scaled to capacity; synthetic content
+  config: research.yaml
+  gpu_indices: [0, 1, 2, 3]
+  workload_seconds: 21600
+  server: qwen7b_x4
+  # SET --rate-scale (and the plan-cache name) from the calibration stage before collecting.
+  workload: nhpp-load {server.url_flags} --model Qwen/Qwen2.5-7B-Instruct --trace /srv/pai/traces/AzureLLMInferenceTrace_conv_1week.csv
+    --trace-format azure --trace-mode replay --day 1 --hours 6 --compress 1 --rate-scale 0.4 --context-tokens 4096
+    --require-full-window --busiest-window --timeout 90 --max-inflight 4 --seed 17
+    --plan-cache /srv/pai/research/plans/azure4_conv_busy6h_s0.4.json

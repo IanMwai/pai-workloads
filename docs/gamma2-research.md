@@ -54,7 +54,7 @@ sudo install -d -o pai -g pai -m 2775 /srv/pai/research
 sudo -u pai -H .research-venv/bin/pai-research prepare
 ```
 
-Preparation downloads inputs and model snapshots, resolves Hugging Face commit revisions, checksums the prepared files and weights, and writes `/srv/pai/research/assets.lock.json`. Original CIFAR and electricity downloads remain under `originals/`; Hugging Face snapshots and dataset caches stay under `hf/`. The Qwen model path is `/srv/pai/research/models/qwen`. Retain the lock with any published dataset. Reusing an existing lock verifies the files; it does not silently fetch a newer release. A changed asset, task definition, GPU mapping or acquisition config invalidates research resume entries.
+Preparation downloads inputs and model snapshots, resolves Hugging Face commit revisions, checksums the prepared files and weights, and writes `/srv/pai/research/assets.lock.json`. Original CIFAR and electricity downloads remain under `originals/`; Hugging Face snapshots and dataset caches stay under `hf/`. The Qwen model path is `/srv/pai/research/models/qwen`. Retain the lock with any published dataset. Reusing an existing lock verifies the files; it does not silently fetch a newer release. A changed asset, task definition, GPU mapping or acquisition config invalidates research resume entries, and so does a change to the code that acquires or processes samples or generates load (`pai_workloads/provenance.py` lists the modules). Changes to the CLI, archiving, listing, cleanup or messages do not; every manifest records both repos' exact commits anyway.
 
 The existing production CSV files stay under `/srv/pai/traces/`; follow the versioned trace download instructions in the main README. Do not replace them while collecting a campaign.
 
@@ -121,13 +121,17 @@ bash /opt/pai/pai-workloads/deploy/run-gamma2-research-service.sh
 sudo journalctl -fu pai-gamma2-research
 ```
 
-The service survives logout, runs the schedule once and stops on the first failure. Rerun the same launcher to resume completed definitions. Stop it with:
+The service survives logout, runs the schedule once and stops on the first failure. Rerun the same launcher to resume completed definitions.
+
+Runs logged before the fingerprint was narrowed (December 2026) carry the old fingerprint, which hashed every Python file, so after upgrading they no longer match. If only non-measurement code changed since, resume once with `--trust-previous` (the launcher passes its arguments to `pai-campaign run`); otherwise the runner would redo them. Stop it with:
 
 ```bash
 sudo systemctl stop pai-gamma2-research
 ```
 
-The runner can reclaim Windows chunk files only after the worker and exporter have stopped, the Linux inventory still matches its checksums, and Globus has reported a verified archive task. It preserves local metadata, the complete Linux copy, and all failed or interrupted runs. Pending archives retain their spool. If retained data leaves too little space for the next run, the VM's space check stops the campaign; it does not discard unverified data to make room.
+The runner can reclaim Windows chunk files only after the worker and exporter have stopped, the Linux inventory still matches its checksums, and Globus has reported a verified archive task. It preserves local metadata, the complete Linux copy, and all failed or interrupted runs. Pending archives retain their spool. If retained data leaves too little space for the next run, the VM's space check stops the campaign; it does not discard unverified data to make room. A failed or timed-out cleanup is reported as a warning and retried before the next run; it does not stop the campaign (on 26 October it did, after a 12-second VM timeout).
+
+The two Azure busy windows were held out of this schedule: on one GPU they never drain. They are collected across all four GPUs by `campaigns/gamma2-azure4.yaml` ([docs/azure4.md](azure4.md)).
 
 ## Sources
 

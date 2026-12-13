@@ -15,6 +15,9 @@ import sys
 import time
 import uuid
 from .research_assets import digest, prepare, verify, write_json
+# Kept importable from here for older callers; they live outside the fingerprinted modules.
+from .housekeeping import reclaim_spools  # noqa: F401
+from .provenance import fingerprint  # noqa: F401
 
 ROOT=Path('/srv/pai/research')
 
@@ -250,40 +253,9 @@ def seal(root):
     write_json(root/'assets.lock.json',lock)
 
 
-def reclaim_spools(records):
-    """The VM independently rechecks process ownership and both data copies."""
-    for record in records:
-        directory = record.get('run_dir')
-        if not directory or record.get('spool_reclaimed'): continue
-        path = Path(directory) / 'manifest.json'
-        if not path.exists(): continue
-        data = json.loads(path.read_text())
-        if data.get('status') != 'completed': continue
-        if data.get('archive_status') == 'transfer_pending':
-            subprocess.run(['pai','archive','status',directory],check=True,timeout=120)
-            data = json.loads(path.read_text())
-        if data.get('archive_status') == 'archived_verified':
-            subprocess.run(['pai','runs','prune-spool',directory],check=True,timeout=900)
-            record['spool_reclaimed'] = True
-
-
 def lock_software(root):
     lock=json.loads((root/'assets.lock.json').read_text())
     return lock.get('packages', {})
-
-
-def fingerprint(campaign, run):
-    import hashlib
-    config = Path(campaign['pipeline']) / 'configs' / run['config']
-    package = Path(__file__).parent
-    workload_sources = {p.name:digest(p) for p in package.glob('*.py')}
-    hardware = Path(campaign['pipeline']) / 'gpu_power_monitor'
-    measurement_sources = {p.name:digest(p) for p in hardware.glob('*.py')}
-    data = {'run': {k:v for k,v in run.items() if not k.startswith('_')},
-            'servers':campaign['servers'], 'assets':digest(Path(campaign['research_assets'])/'assets.lock.json'),
-            'mapping':digest(campaign['gpu_map']), 'acquisition_config':digest(config),
-            'workload_sources':workload_sources, 'measurement_sources':measurement_sources}
-    return hashlib.sha256(json.dumps(data,sort_keys=True).encode()).hexdigest()
 
 
 def main(argv=None):

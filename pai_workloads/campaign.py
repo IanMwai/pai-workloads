@@ -33,6 +33,24 @@ Campaign file (YAML, or JSON with the same shape):
         server: qwen7b                       # optional per run: config: <file in configs/>, test: true
         workload: nhpp-load --url {server.url} --model Qwen/Qwen2.5-7B-Instruct --hours 24
 
+A server with `instances: N` is N servers, one per entry of `gpu_indices`, on
+ports base_port, base_port+1, ... (`{port}` and `{gpu}` in command and url).
+They start together, each sees only its own GPU, and `{server.url_flags}` in
+a workload expands to `--url <first> --url <second> ...` for nhpp-load:
+
+    servers:
+      qwen7b_x4:
+        instances: 4
+        gpu_indices: [0, 1, 2, 3]
+        base_port: 8001
+        command: vllm serve ... --port {port}
+        url: http://127.0.0.1:{port}/v1
+
+While it runs, the campaign holds a reservation on the machine (`pai reserve`),
+so other people's `pai hardware` refuses to start in the gaps between runs;
+its own runs carry the reservation token. Each run is also given
+PAI_WORKLOAD_VERSION (this repo's commit) for the manifest.
+
 Standard library only (PyYAML is used when installed; JSON always works).
 """
 from __future__ import annotations
@@ -113,14 +131,58 @@ def load_campaign(path: Path) -> dict:
                 sys.exit(f"{path}: research runs need a finite workload_seconds")
         if run.get("server") and run["server"] not in data["servers"]:
             sys.exit(f"{path}: run {run['name']!r} uses unknown server {run['server']!r}")
+    for name, spec in data["servers"].items():
+        try:
+            server_instances(name, spec)
+        except (ValueError, KeyError, TypeError) as exc:
+            sys.exit(f"{path}: {exc}")
     return data
 
 
-def expand_workload(run: dict, server: dict | None) -> list[str]:
+def server_instances(name: str, spec: dict) -> list[tuple[str, dict]]:
+    """One (name, spec) per server process. `instances: N` fans out over gpu_indices."""
+    count = int(spec.get("instances", 1))
+    if count <= 1 and "{port}" not in str(spec.get("command", "")):
+        return [(name, spec)]
+    gpus = list(spec.get("gpu_indices") or [])
+    if len(gpus) != count:
+        raise ValueError(f"server {name}: instances ({count}) needs one gpu_indices entry per instance")
+    base = int(spec.get("base_port", 8001))
+    out = []
+    for k, gpu in enumerate(gpus):
+        port = base + k
+        fill = lambda text: str(text).replace("{port}", str(port)).replace("{gpu}", str(gpu))
+        sub_spec = {key: value for key, value in spec.items() if key not in ("instances", "base_port")}
+        sub_spec.update(command=fill(spec["command"]), url=fill(spec.get("url", "http://127.0.0.1:{port}/v1")),
+                        gpu_indices=[gpu], port=port)
+        if spec.get("health"):
+            sub_spec["health"] = fill(spec["health"])
+        out.append((f"{name}[{k}]", sub_spec))
+    return out
+
+
+def server_placeholders(name: str, spec: dict) -> dict:
+    """Values for `{server.<key>}`: the spec's own keys plus url/urls/url_flags."""
+    values = dict(spec)
+    instances = server_instances(name, spec)
+    urls = [s["url"] for _, s in instances]
+    values.update(url=urls[0], urls=",".join(urls), url_flags=" ".join(f"--url {u}" for u in urls),
+                  n=len(urls))
+    return values
+
+
+def server_layout(name: str, spec: dict) -> list[dict]:
+    """[{url, gpu_index, port}] per instance, for the workload's meta.json."""
+    return [{"name": n, "url": s["url"], "gpu_index": (s.get("gpu_indices") or [None])[0], "port": s.get("port")}
+            for n, s in server_instances(name, spec)]
+
+
+def expand_workload(run: dict, server: dict | None, server_name: str | None = None) -> list[str]:
     """`{server.url}`-style placeholders, then shell-split."""
     text = str(run["workload"])
     if server:
-        for key, value in server.items():
+        values = server_placeholders(server_name or run.get("server") or "server", server)
+        for key, value in values.items():
             text = text.replace("{server.%s}" % key, str(value))
     return shlex.split(text)
 
@@ -160,17 +222,26 @@ class Server:
             return False
 
     def start(self, log_dir: Path) -> None:
+        if self.launch(log_dir):
+            self.wait_ready()
+
+    def launch(self, log_dir: Path) -> bool:
+        """Start the process; False when a server already answers at the URL."""
         if self.is_ready():
             if self.spec.get("refuse_existing"):
                 raise RuntimeError("Research collection requires an owned server; stop the existing server first")
             print(f"[campaign] server {self.name} already answering at {self.spec['url']}")
-            return
+            return False
         log_dir.mkdir(parents=True, exist_ok=True)
         self.log_path = log_dir / f"server_{self.name}_{dt.datetime.now():%Y%m%d_%H%M%S}.log"
         print(f"[campaign] starting server {self.name}: {self.spec['command']}  (log: {self.log_path})")
         self.proc = subprocess.Popen(shlex.split(self.spec["command"]), env=self.env,
                                      stdout=open(self.log_path, "ab"), stderr=subprocess.STDOUT,
                                      start_new_session=True)
+        return True
+
+    def wait_ready(self) -> None:
+        assert self.proc is not None
         deadline = time.time() + float(self.spec.get("ready_timeout_sec", 900))
         while time.time() < deadline:
             if self.proc.poll() is not None:
@@ -194,6 +265,115 @@ class Server:
             os.killpg(self.proc.pid, signal.SIGKILL)
             self.proc.wait()
         self.proc = None
+
+
+class ServerGroup:
+    """Several servers (one per GPU) started and stopped together."""
+    def __init__(self, name: str, members: list[Server]):
+        self.name, self.members = name, members
+
+    def start(self, log_dir: Path) -> None:
+        launched = []
+        try:
+            for member in self.members:
+                if member.launch(log_dir):
+                    launched.append(member)
+            for member in launched:
+                member.wait_ready()
+        except BaseException:
+            self.stop()
+            raise
+        print(f"[campaign] server group {self.name}: {len(self.members)} servers ready")
+
+    def stop(self) -> None:
+        for member in self.members:
+            member.stop()
+
+
+def build_servers(campaign: dict, env: dict) -> dict:
+    servers = {}
+    for name, spec in campaign["servers"].items():
+        members = []
+        for sub_name, sub_spec in server_instances(name, spec):
+            server_env = dict(env)
+            if campaign.get("research_assets"):
+                from .research import mapped_gpus
+                rows = mapped_gpus(campaign["gpu_map"], sub_spec["gpu_indices"])
+                server_env["CUDA_VISIBLE_DEVICES"] = ",".join(row["uuid"] for row in rows)
+                sub_spec = dict(sub_spec, refuse_existing=True)
+            elif sub_spec.get("gpu_indices"):
+                server_env["CUDA_VISIBLE_DEVICES"] = ",".join(str(g) for g in sub_spec["gpu_indices"])
+            members.append(Server(sub_name, sub_spec, server_env))
+        servers[name] = members[0] if len(members) == 1 and members[0].name == name else ServerGroup(name, members)
+    return servers
+
+
+# --------------------------------------------------------------------------- reservation
+
+class Reservation:
+    """`pai reserve` for the campaign's lifetime; lapses on its own if we die."""
+    def __init__(self, campaign: dict, name: str, env: dict):
+        import secrets
+        self.campaign, self.name, self.env = campaign, name, env
+        self.token = secrets.token_hex(8)
+        self.active = False
+
+    def _pai(self, *args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(["pai", "reserve", *args], cwd=self.campaign["pipeline"], env=self.env,
+                              capture_output=True, text=True, timeout=30)
+
+    def set(self, remaining_sec: float | None, gpus: str = "") -> bool:
+        """Create or refresh. False (with a message) when another reservation holds the machine."""
+        args = ["set", "--name", self.name, "--token", self.token, "--pid", str(os.getpid())]
+        if remaining_sec:
+            args += ["--hours", f"{remaining_sec / 3600 + 1:.2f}"]  # one hour of slack
+        if gpus:
+            args += ["--gpus", gpus]
+        try:
+            result = self._pai(*args)
+        except (OSError, subprocess.SubprocessError) as exc:
+            print(f"[campaign] WARNING: could not reserve the machine ({exc}); continuing without a reservation")
+            return True
+        output = (result.stdout + result.stderr).strip()
+        if result.returncode == 0:
+            if not self.active:
+                print(f"[campaign] reserved the machine for {self.name} (pai status shows it to everyone)")
+            self.active = True
+            return True
+        if "invalid choice" in output:
+            print("[campaign] WARNING: this pipeline has no `pai reserve`; other users are not warned about the campaign")
+            return True
+        print(f"[campaign] {output}")
+        return False
+
+    def clear(self) -> None:
+        if not self.active:
+            return
+        try:
+            self._pai("clear", "--token", self.token)
+        except (OSError, subprocess.SubprocessError):
+            pass  # it lapses anyway once this process exits
+        self.active = False
+
+
+def remaining_seconds(campaign: dict, runs: list[dict]) -> float | None:
+    """Expected time left (workloads + cooldowns), if every run states its length."""
+    if not runs or any(not run.get("workload_seconds") for run in runs):
+        return None
+    return sum(float(run["workload_seconds"]) + 300 for run in runs) + \
+        float(campaign.get("cooldown_sec") or 0) * (len(runs) - 1)
+
+
+def reserved_gpus(campaign: dict, runs: list[dict]) -> str:
+    """DAQ labels the campaign measures, for `pai status` ("" = not known)."""
+    if campaign.get("research_assets"):
+        try:
+            from .research import mapped_gpus
+            indices = sorted({g for run in runs for g in run.get("gpu_indices", [])})
+            return ",".join(row["daq_label"] for row in mapped_gpus(campaign["gpu_map"], indices))
+        except (OSError, ValueError, KeyError):
+            return ""
+    return ""
 
 
 # --------------------------------------------------------------------------- runner
@@ -234,7 +414,10 @@ def run_one(campaign: dict, run: dict, env: dict, log) -> dict:
     workload = run.get("_prepared_workload") or expand_workload(run, server_spec)
     cmd = pai_command(campaign, run, workload)
     rec = {"name": run["name"], "started": dt.datetime.now(dt.timezone.utc).isoformat(), "command": cmd}
-    if run.get("_fingerprint"): rec["fingerprint"] = run["_fingerprint"]
+    if run.get("_fingerprint"):
+        from .provenance import FINGERPRINT_VERSION
+        rec["fingerprint"] = run["_fingerprint"]
+        rec["fingerprint_version"] = FINGERPRINT_VERSION
     print(f"[campaign] >>> {run['name']}: {' '.join(shlex.quote(c) for c in cmd)}")
     run_dir = None
     proc = None
@@ -308,6 +491,11 @@ def cmd_run(args) -> int:
                 print(f"[campaign] research inputs are not prepared: {exc}")
                 return 2
             same_definition = bool(prev and prev.get("fingerprint") == run["_fingerprint"])
+            if prev and not same_definition and getattr(args, "trust_previous", False) \
+                    and not prev.get("fingerprint_version"):
+                # Written before the fingerprint was narrowed to measurement code; the
+                # operator vouches that nothing measurement-relevant changed since.
+                same_definition = True
         if prev and same_definition and previous_success(prev) and not args.rerun:
             print(f"[campaign] skip {run['name']}: completed {prev.get('ended', '')[:19]} ({prev.get('run_dir')})")
             continue
@@ -375,34 +563,39 @@ def cmd_run(args) -> int:
               f"CUDA_VISIBLE_DEVICES={env.get('CUDA_VISIBLE_DEVICES', '(unset)')}; log {log_path}")
         return 0
 
-    servers = {}
-    for name, spec in campaign["servers"].items():
-        server_env = dict(env)
-        if campaign.get("research_assets"):
-            from .research import mapped_gpus
-            rows = mapped_gpus(campaign["gpu_map"], spec["gpu_indices"])
-            server_env["CUDA_VISIBLE_DEVICES"] = ",".join(row["uuid"] for row in rows)
-            spec = dict(spec, refuse_existing=True)
-        servers[name] = Server(name, spec, server_env)
-    current: Server | None = None
+    from .provenance import workload_version
+    env.setdefault("PAI_WORKLOAD_VERSION", workload_version())
+    reservation = Reservation(campaign, path.stem, env)
+    if not reservation.set(remaining_seconds(campaign, plan), reserved_gpus(campaign, plan)):
+        print("[campaign] another campaign or person has reserved this machine; nothing started")
+        return 2
+    env["PAI_RESERVATION_TOKEN"] = reservation.token
+
+    servers = build_servers(campaign, env)
+    current = None
     failures = 0
     attempted = 0
     with open(log_path, "a") as log:
         try:
             for i, run in enumerate(plan):
                 attempted += 1
+                if i and not reservation.set(remaining_seconds(campaign, plan[i:]), reserved_gpus(campaign, plan)):
+                    print("[campaign] lost the machine reservation; stopping")
+                    failures += 1
+                    break
                 if campaign.get("reclaim_verified_spool"):
-                    from .research import reclaim_spools
+                    from .housekeeping import reclaim_spools
                     try:
                         reclaim_spools(done.values())
-                        for previous in done.values():
-                            if previous.get("spool_reclaimed") and not previous.get("_reclamation_logged"):
-                                log.write(json.dumps({k:v for k,v in previous.items() if not k.startswith("_")}) + "\n")
-                                log.flush(); previous["_reclamation_logged"] = True
-                    except (OSError, ValueError, subprocess.SubprocessError) as exc:
-                        print(f"[campaign] verified spool cleanup failed: {exc}; stopping")
-                        failures += 1
-                        break
+                    except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as exc:
+                        # Housekeeping only: the data is verified on the archive and complete
+                        # on the host. The VM's own space check refuses a run that won't fit.
+                        print(f"[campaign] WARNING: verified spool cleanup failed ({exc}); "
+                              "continuing, retried before the next run")
+                    for previous in done.values():
+                        if previous.get("spool_reclaimed") and not previous.get("_reclamation_logged"):
+                            log.write(json.dumps({k:v for k,v in previous.items() if not k.startswith("_")}) + "\n")
+                            log.flush(); previous["_reclamation_logged"] = True
                 wanted = servers.get(run["server"]) if run.get("server") else None
                 if current is not None and current is not wanted:
                     current.stop()
@@ -422,11 +615,14 @@ def cmd_run(args) -> int:
                     current = wanted
                 session = None
                 run_env = env
+                if run.get("server"):
+                    run_env = dict(env, PAI_SERVER_LAYOUT=json.dumps(
+                        server_layout(run["server"], campaign["servers"][run["server"]])))
                 try:
                     if campaign.get("research_assets"):
                         from .research import Session, mapped_gpus
                         rows = mapped_gpus(campaign["gpu_map"], run["gpu_indices"])
-                        run_env = dict(env, CUDA_VISIBLE_DEVICES=",".join(row["uuid"] for row in rows),
+                        run_env = dict(run_env, CUDA_VISIBLE_DEVICES=",".join(row["uuid"] for row in rows),
                                        PAI_GPU_ASSIGNMENT=json.dumps(rows),
                                        PAI_RESEARCH_FINGERPRINT=run["_fingerprint"],
                                        PAI_RESEARCH_ASSETS=campaign["research_assets"],
@@ -459,6 +655,7 @@ def cmd_run(args) -> int:
         finally:
             if current is not None:
                 current.stop()
+            reservation.clear()
     print(f"[campaign] done: {attempted - failures}/{attempted} attempted succeeded; {len(plan) - attempted} not attempted; log {log_path}")
     return 0 if failures == 0 else 2
 
@@ -475,6 +672,9 @@ def main(argv=None) -> int:
     stage.add_argument("--all-stages", action="store_true",
                        help="explicitly run every remaining stage instead of stopping after one")
     r.add_argument("--rerun", action="store_true", help="redo runs that already succeeded")
+    r.add_argument("--trust-previous", action="store_true",
+                   help="research campaigns: count successes logged before the fingerprint was narrowed "
+                        "(fingerprint v1) as done; use once after upgrading, when only non-measurement code changed")
     r.add_argument("--log-dir", help="where the campaign log and server logs go (default: $PAI_CAMPAIGN_LOGS, "
                                      "else beside the campaign file if writable, else ~/.pai/campaigns)")
     r.set_defaults(func=cmd_run)

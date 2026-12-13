@@ -154,6 +154,14 @@ nhpp-load --url http://127.0.0.1:8001/v1 \
   --trace-mode replay --day 1 --hours 24 --context-tokens 4096 --dry-run
 ```
 
+Several `--url` flags spread the requests over several servers, one per GPU,
+each with its own `--max-inflight` cap. Each request in the log records
+`server` and `server_url`, so it can be matched to the power trace of the GPU
+that served it; `meta.json` records the URLs, routing and total concurrency.
+`--routing least-loaded` (default) sends an arrival to the server with the
+fewest unfinished requests; `round-robin` gives every rerun the same
+assignment. See [docs/azure4.md](docs/azure4.md) for the four-GPU Azure runs.
+
 `--trace-format auto` recognizes the columns. Use `azure` or `burstgpt` to
 require a particular format. Azure uses calendar timestamps; offset-bearing
 timestamps are normalized to UTC, while timestamps without a timezone keep
@@ -349,6 +357,23 @@ nohup env PYTHONUNBUFFERED=1 pai-campaign run \
   > "$HOME/.pai/campaigns/gamma2-traces.out" 2>&1 < /dev/null &
 tail -f "$HOME/.pai/campaigns/gamma2-traces.out"
 ```
+
+While it runs, a campaign reserves the machine through `pai reserve` (shown
+by `pai status` and the gamma2 login banner, refreshed before every run,
+cleared at the end, and lapsing by itself if the campaign dies). Other
+people's `pai hardware` refuses during it unless given `--during-campaign`;
+the campaign's own runs carry the token. Older pipelines without
+`pai reserve` only get a warning.
+
+Spool cleanup between runs (`reclaim_verified_spool: true`) is housekeeping:
+a failure is printed as a warning and retried before the next run, never a
+reason to stop. Every run gets `PAI_WORKLOAD_VERSION` (this repo's commit),
+which `pai` records in the manifest.
+
+A server entry with `instances: N` and N `gpu_indices` starts N servers on
+ports `base_port`, `base_port+1`, ..., each pinned to its own GPU (`{port}` and
+`{gpu}` in `command` and `url`); `{server.url_flags}` in the workload becomes
+`--url ... --url ...`.
 
 `Ctrl+C` exits `tail` without stopping the campaign. Structured campaign and
 server logs go to `--log-dir`, then `$PAI_CAMPAIGN_LOGS` (the shared Gamma 2
