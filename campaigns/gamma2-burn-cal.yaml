@@ -1,0 +1,43 @@
+# Characterization on all four cards of gamma2, about an hour of machine time.
+#
+# Every run measures all four DAQ channels and all four GPUs in NVML (no
+# --gpus), whichever cards are loaded, so the data shows:
+#   - staircase: each card alone, then all four. One channel should rise while
+#     the other three stay flat; that checks the GPU-to-DAQ wiring map by
+#     measurement and shows any crosstalk. The DAQ-vs-NVML gap per card is the
+#     per-card PCIe-slot estimate (it differed by card on gamma, 37-52 W).
+#   - duty levels: 25/50/75/100% load in fp16 and fp32, so calibration has
+#     points between idle and the 280 W cap (two points cannot tell a fixed
+#     offset from a proportional one) and fp16 and fp32 can differ below the cap.
+#   - power-limit sweep: full load under 160/200/240/280 W limits. Needs root
+#     or passwordless sudo for nvidia-smi; burn checks that before loading and
+#     restores every card's limit at the end. Without it, only this run fails.
+#
+#   pai-campaign run campaigns/gamma2-burn-cal.yaml --dry-run
+#
+# Device numbers are nvidia-smi indices (burn sets CUDA_DEVICE_ORDER=PCI_BUS_ID).
+# Each run starts with 60 s idle: a clean baseline and a sharp first edge.
+pipeline: /opt/pai/paihardware-gamma2
+cooldown_sec: 300
+
+runs:
+  - name: g2_burn_staircase_fp16
+    gpu_index: "0,1,2,3"
+    workload: /opt/vllm/bin/python -m pai_workloads.burn --pattern staircase --devices 0,1,2,3
+      --hold 120 --gap 60 --lead-in 60 --dtype float16
+    workload_seconds: 900
+  - name: g2_burn_duty_fp16
+    gpu_index: "0,1,2,3"
+    workload: /opt/vllm/bin/python -m pai_workloads.burn --pattern levels --devices 0,1,2,3
+      --levels 0.25,0.5,0.75,1 --hold 120 --gap 60 --lead-in 60 --dtype float16
+    workload_seconds: 720
+  - name: g2_burn_duty_fp32
+    gpu_index: "0,1,2,3"
+    workload: /opt/vllm/bin/python -m pai_workloads.burn --pattern levels --devices 0,1,2,3
+      --levels 0.25,0.5,0.75,1 --hold 120 --gap 60 --lead-in 60 --dtype float32 --size 4096
+    workload_seconds: 720
+  - name: g2_burn_powerlimit_fp16
+    gpu_index: "0,1,2,3"
+    workload: /opt/vllm/bin/python -m pai_workloads.burn --pattern levels --devices 0,1,2,3
+      --power-limits 160,200,240,280 --hold 120 --gap 60 --lead-in 60 --dtype float16
+    workload_seconds: 720

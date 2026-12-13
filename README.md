@@ -384,14 +384,49 @@ summary, and seed. Compare planned and actual send times when the server queues.
 
 ## Characterization With `burn`
 
-The burn workload uses PyTorch on the GPU selected by `CUDA_VISIBLE_DEVICES`.
-It supports step, sustained, and burst patterns and writes `meta.json` and
-`burn_phases.jsonl` so the power trace can be matched to each phase.
+The burn workload uses PyTorch on the cards given by `--devices` (nvidia-smi
+numbering; default 0). It writes `meta.json` and `burn_phases.jsonl` with
+every phase's devices, duty and power limit, so the power trace can be matched
+to each phase.
+
+| pattern | what it does |
+| --- | --- |
+| `step`, `sustained`, `burst` | full load on/off, as before |
+| `staircase` | each card alone in turn, then all of them: per-card PCIe-slot estimates, a measured check of the GPU-to-DAQ wiring (one channel rises, three stay flat) and crosstalk |
+| `levels --levels 0.25,0.5,0.75,1` | load at several duty cycles, for calibration points between idle and the power cap |
+| `levels --power-limits 160,200,240,280` | full load under several `nvidia-smi -pl` limits; needs root or passwordless sudo, checks before loading and restores the original limits at the end |
+
+`--dtype float32` (with `--size 4096` for a usable duty cycle) separates fp16
+from fp32 below the cap; `--lead-in 60` starts with a minute of idle.
+
+**On gamma2** everything runs from one campaign, measured on all four channels:
 
 ```bash
-CUDA_VISIBLE_DEVICES=1 pai hardware --name g2_burn_step_5x60 -- \
-  /opt/vllm/bin/python -m pai_workloads.burn --pattern step --cycles 5
+pai-campaign run campaigns/gamma2-burn-cal.yaml --dry-run
+pai-campaign run campaigns/gamma2-burn-cal.yaml
 ```
+
+A plain campaign's run can set its own `gpu_index` (`"0,1,2,3"` here); the
+campaign-wide `gpu_index` still applies to the others.
+
+**On gamma (lab PC in 3.102)** the DAQ and the GPUs are on different machines,
+so start the recording on the lab PC first, with all channels and enough time
+for the whole plan plus a margin, then start burn on gamma over SSH:
+
+```powershell
+pai hardware --name burn_staircase_fp16 --duration-sec 1020
+```
+
+```bash
+CUDA_DEVICE_ORDER=PCI_BUS_ID python -m pai_workloads.burn --pattern staircase \
+  --devices 0,1,2,3 --hold 120 --gap 60 --lead-in 60 --dtype float16 \
+  > burn_staircase_fp16.log 2>&1
+```
+
+burn's phase log then carries gamma's clock and the DAQ the lab PC's, so line
+them up by the first load edge after the lead-in rather than by timestamps,
+and copy `burn_phases.jsonl` into the run folder's `workload/` before
+archiving.
 
 ## Testing and Adding Workloads
 

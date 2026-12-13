@@ -20,6 +20,7 @@ Campaign file (YAML, or JSON with the same shape):
 
     pipeline: /opt/pai/paihardware-gamma2   # where `pai` and configs/ live
     gpu_index: 1                             # CUDA_VISIBLE_DEVICES for servers and workloads
+                                             # (a run may set its own gpu_index, e.g. "0,1,2,3")
     cooldown_sec: 600                        # idle gap after each run
     servers:
       qwen7b:
@@ -185,6 +186,13 @@ def expand_workload(run: dict, server: dict | None, server_name: str | None = No
         for key, value in values.items():
             text = text.replace("{server.%s}" % key, str(value))
     return shlex.split(text)
+
+
+def cuda_devices(value) -> str:
+    """A gpu_index (int, "0,1" or [0, 1]) as a CUDA_VISIBLE_DEVICES value."""
+    if isinstance(value, (list, tuple)):
+        return ",".join(str(v) for v in value)
+    return str(value)
 
 
 def pai_command(campaign: dict, run: dict, workload: list[str]) -> list[str]:
@@ -529,7 +537,7 @@ def cmd_run(args) -> int:
 
     env = dict(os.environ)
     if campaign.get("gpu_index") is not None:
-        env["CUDA_VISIBLE_DEVICES"] = str(campaign["gpu_index"])
+        env["CUDA_VISIBLE_DEVICES"] = cuda_devices(campaign["gpu_index"])
     if campaign.get("research_assets"):
         from .research import preflight
         try:
@@ -557,7 +565,8 @@ def cmd_run(args) -> int:
         for run in plan:
             server_spec = campaign["servers"].get(run.get("server")) if run.get("server") else None
             cmd = pai_command(campaign, run, expand_workload(run, server_spec))
-            print(f"  {run['name']:32s} server={run.get('server') or '-':10s} "
+            gpus = f"gpus={cuda_devices(run['gpu_index'])} " if run.get("gpu_index") is not None else ""
+            print(f"  {run['name']:32s} server={run.get('server') or '-':10s} {gpus}"
                   + " ".join(shlex.quote(c) for c in cmd))
         print(f"[campaign] {len(plan)} run(s); cooldown {campaign['cooldown_sec']} s; "
               f"CUDA_VISIBLE_DEVICES={env.get('CUDA_VISIBLE_DEVICES', '(unset)')}; log {log_path}")
@@ -615,8 +624,11 @@ def cmd_run(args) -> int:
                     current = wanted
                 session = None
                 run_env = env
+                if run.get("gpu_index") is not None and not campaign.get("research_assets"):
+                    # Plain campaigns: this run's own GPUs (research runs use gpu_indices).
+                    run_env = dict(env, CUDA_VISIBLE_DEVICES=cuda_devices(run["gpu_index"]))
                 if run.get("server"):
-                    run_env = dict(env, PAI_SERVER_LAYOUT=json.dumps(
+                    run_env = dict(run_env, PAI_SERVER_LAYOUT=json.dumps(
                         server_layout(run["server"], campaign["servers"][run["server"]])))
                 try:
                     if campaign.get("research_assets"):

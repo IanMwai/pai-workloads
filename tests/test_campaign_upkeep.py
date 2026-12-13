@@ -222,3 +222,26 @@ def test_azure4_campaign_parses_with_four_servers_and_stages():
     assert workload.count("--url") == 4 and "http://127.0.0.1:8004/v1" in workload
     names = [r["name"] for r in camp["runs"]]
     assert len(set(names)) == len(names)
+
+
+def test_plain_campaign_run_can_choose_its_own_gpus(tmp_path, monkeypatch):
+    monkeypatch.delenv("PAI_CAMPAIGN_LOGS", raising=False)
+    path = _write(tmp_path, [{"name": "one", "workload": "sleep 1"},
+                             {"name": "all", "workload": "sleep 1", "gpu_index": "0,1,2,3"},
+                             {"name": "pair", "workload": "sleep 1", "gpu_index": [0, 2]}], gpu_index=1)
+    monkeypatch.setattr(c.Reservation, "_pai", FakePai())
+    seen = []
+    monkeypatch.setattr(c, "run_one", _completed_run_one(tmp_path, seen))
+    assert c.main(["run", str(path)]) == 0
+    assert [env["CUDA_VISIBLE_DEVICES"] for _, env in seen] == ["1", "0,1,2,3", "0,2"]
+
+
+def test_burn_calibration_campaign_parses():
+    from pathlib import Path
+    repo = Path(__file__).resolve().parents[1]
+    camp = c.load_campaign(repo / "campaigns" / "gamma2-burn-cal.yaml")
+    names = [r["name"] for r in camp["runs"]]
+    assert len(set(names)) == len(names)
+    for run in camp["runs"]:
+        assert "--gpus" not in c.pai_command(camp, run, ["x"])  # every DAQ channel is measured
+        assert run["gpu_index"] == "0,1,2,3"
