@@ -375,6 +375,29 @@ ports `base_port`, `base_port+1`, ..., each pinned to its own GPU (`{port}` and
 `{gpu}` in `command` and `url`); `{server.url_flags}` in the workload becomes
 `--url ... --url ...`.
 
+### Pausing a campaign for a short run
+
+Campaign runs last hours, so someone who needs the DAQ briefly pauses the
+campaign instead of stopping it:
+
+```bash
+pai-campaign pause /opt/pai/pai-workloads/campaigns/gamma2-azure4.yaml --reason "20-minute wiring check"
+pai status                      # shows the run in progress and when it should end, then "paused by ..."
+# ... your short run ...
+pai-campaign resume /opt/pai/pai-workloads/campaigns/gamma2-azure4.yaml
+```
+
+The campaign finishes its current run first, then stops its servers (the GPUs
+are free) and marks its reservation paused, which blocks nobody. On resume it
+waits for any measurement still holding the DAQ, takes the reservation back,
+cools down and continues with the next run. Nobody needs to restart the
+service.
+
+`pause --now` stops the current run instead. It first says how many hours
+would be lost and needs `--yes`. The stopped run keeps its data as a partial
+run and is redone from the start after resume, so for a 24-hour run it is
+usually better to wait: `pai status` shows when the run should end.
+
 `Ctrl+C` exits `tail` without stopping the campaign. Structured campaign and
 server logs go to `--log-dir`, then `$PAI_CAMPAIGN_LOGS` (the shared Gamma 2
 folder), then beside the campaign if writable, otherwise `~/.pai/campaigns/`.

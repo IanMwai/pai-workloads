@@ -52,6 +52,18 @@ so other people's `pai hardware` refuses to start in the gaps between runs;
 its own runs carry the reservation token. Each run is also given
 PAI_WORKLOAD_VERSION (this repo's commit) for the manifest.
 
+Someone who needs the machine for a short run pauses the campaign instead of
+stopping it:
+
+    pai-campaign pause campaigns/gamma2-azure4.yaml --reason "20-minute check"
+    pai-campaign resume campaigns/gamma2-azure4.yaml
+
+The campaign finishes its current run, stops its servers, marks its
+reservation paused (`pai status` shows who paused it and why) and waits. On
+resume it waits for any measurement in progress to finish, takes the
+reservation back, cools down and carries on. `pause --now` stops the current
+run instead; that run is kept as a partial run and redone from the start.
+
 Standard library only (PyYAML is used when installed; JSON always works).
 """
 from __future__ import annotations
@@ -354,6 +366,20 @@ class Reservation:
         print(f"[campaign] {output}")
         return False
 
+    def pause(self, by: str, reason: str) -> None:
+        if self.active:
+            try:
+                self._pai("pause", "--token", self.token, "--by", by or "", "--reason", reason or "")
+            except (OSError, subprocess.SubprocessError):
+                pass
+
+    def resume(self) -> None:
+        if self.active:
+            try:
+                self._pai("resume", "--token", self.token)
+            except (OSError, subprocess.SubprocessError):
+                pass
+
     def clear(self) -> None:
         if not self.active:
             return
@@ -382,6 +408,129 @@ def reserved_gpus(campaign: dict, runs: list[dict]) -> str:
         except (OSError, ValueError, KeyError):
             return ""
     return ""
+
+
+# --------------------------------------------------------------------------- pause and resume
+
+PAUSE_POLL_SEC = 5.0
+
+
+class Control:
+    """Files beside the campaign log that let other shells pause a running campaign.
+
+    ``<stem>.runner.json`` - the running campaign (pid), so `pause` can tell
+    a live campaign from a finished one; ``<stem>.current.json`` - the run in
+    progress, for the `pause --now` warning; ``<stem>.pause.json`` - a pause
+    request (who, why, now?), removed by `resume`.
+    """
+    def __init__(self, log_dir: Path, stem: str):
+        self.runner = log_dir / f"{stem}.runner.json"
+        self.current = log_dir / f"{stem}.current.json"
+        self.pause = log_dir / f"{stem}.pause.json"
+
+    @staticmethod
+    def read(path: Path) -> dict | None:
+        try:
+            data = json.loads(path.read_text())
+        except (OSError, ValueError):
+            return None
+        return data if isinstance(data, dict) else None
+
+    @staticmethod
+    def write(path: Path, data: dict) -> None:
+        tmp = path.with_name(path.name + f".{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(data, indent=2))
+        os.replace(tmp, path)  # needs only write access to the (shared) folder
+
+    @staticmethod
+    def remove(path: Path) -> None:
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass
+
+    def running(self) -> dict | None:
+        record = self.read(self.runner)
+        if not record:
+            return None
+        try:
+            os.kill(int(record["pid"]), 0)
+        except PermissionError:
+            return record  # alive, run by another user (the pai service)
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+        return record
+
+    def pause_request(self) -> dict | None:
+        return self.read(self.pause)
+
+
+def daq_busy(campaign: dict, env: dict) -> str | None:
+    """The measurement holding the DAQ (from `pai status --json`), or None."""
+    try:
+        result = subprocess.run(["pai", "status", "--json"], cwd=campaign["pipeline"], env=env,
+                                capture_output=True, text=True, timeout=30)
+        record = json.loads(result.stdout or "{}") if result.returncode == 0 else {}
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None  # older pai without --json: pai hardware itself will refuse if busy
+    run = record.get("active_run") if isinstance(record, dict) else None
+    if not run:
+        return None
+    return f"{run.get('run_id', '?')} (started by {run.get('operator') or 'unknown'})"
+
+
+def cmd_pause(args) -> int:
+    path = Path(args.campaign).resolve()
+    control = Control(log_directory(args.log_dir, path), path.stem)
+    if not control.running():
+        print(f"[campaign] {path.stem} is not running; nothing to pause.")
+        return 1
+    import getpass
+    current = control.read(control.current)
+    if args.now and current:
+        started = dt.datetime.fromisoformat(current["started"])
+        hours = (dt.datetime.now(dt.timezone.utc) - started).total_seconds() / 3600
+        if not args.yes:
+            print(f"[campaign] --now stops {current['name']} after {hours:.1f} h. Those hours are kept as a "
+                  "partial run, and the whole run is redone from the start after resume.")
+            print("[campaign] Repeat with --yes to stop it now, or leave out --now to pause after it.")
+            return 1
+    request = {"by": getpass.getuser(), "reason": args.reason or "", "now": bool(args.now),
+               "requested_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")}
+    control.write(control.pause, request)
+    if current and not args.now:
+        end = current.get("expected_end")
+        print(f"[campaign] {path.stem} will pause after {current['name']}"
+              + (f" (expected to end about {end})." if end else "."))
+    else:
+        print(f"[campaign] {path.stem} will pause within a few seconds.")
+    print(f"[campaign] Check with `pai status`; resume with: pai-campaign resume {args.campaign}")
+    return 0
+
+
+def cmd_resume(args) -> int:
+    path = Path(args.campaign).resolve()
+    control = Control(log_directory(args.log_dir, path), path.stem)
+    if not control.pause_request():
+        print(f"[campaign] {path.stem} is not paused.")
+        return 1
+    control.remove(control.pause)
+    print(f"[campaign] {path.stem} resumes once no other measurement holds the DAQ.")
+    return 0
+
+
+def _pause_watcher(proc, pause_file: Path, flag: dict, stop) -> None:
+    """In run_one: stop the run when someone asks for `pause --now`."""
+    while not stop.wait(PAUSE_POLL_SEC):
+        request = Control.read(pause_file)
+        if request and request.get("now") and proc.poll() is None:
+            print(f"[campaign] pause --now requested by {request.get('by')}; stopping the current run")
+            flag["stopped"] = True
+            try:
+                os.killpg(proc.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            return
 
 
 # --------------------------------------------------------------------------- runner
@@ -429,11 +578,19 @@ def run_one(campaign: dict, run: dict, env: dict, log) -> dict:
     print(f"[campaign] >>> {run['name']}: {' '.join(shlex.quote(c) for c in cmd)}")
     run_dir = None
     proc = None
+    import threading
+    paused_now: dict = {}
+    watch_stop = threading.Event()
     try:
         child_env = dict(env, PYTHONUNBUFFERED="1")
         proc = subprocess.Popen(cmd, cwd=campaign["pipeline"], env=child_env,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1, start_new_session=True)
         assert proc.stdout is not None
+        if run.get("_pause_file"):
+            import threading
+            watcher = threading.Thread(target=_pause_watcher, daemon=True,
+                                       args=(proc, Path(run["_pause_file"]), paused_now, watch_stop))
+            watcher.start()
         for line in proc.stdout:
             sys.stdout.write(line)
             if line.startswith("[INFO] Run directory:"):
@@ -452,10 +609,14 @@ def run_one(campaign: dict, run: dict, env: dict, log) -> dict:
     except FileNotFoundError:
         code = 127
         print("[campaign] `pai` not found on PATH")
+    watch_stop.set()
     status = measurement_status(run_dir)
     if code == 0 and status != "completed":
         print(f"[campaign] measurement status is {status}, despite pai exit 0; recording failure")
         code = 1
+    if paused_now.get("stopped"):
+        code = code or 1  # never counts as done: the run is redone after resume
+        rec["stopped_for_pause"] = True
     rec.update(ended=dt.datetime.now(dt.timezone.utc).isoformat(), exit=code, run_dir=run_dir,
                acquisition_status=status)
     log.write(json.dumps(rec) + "\n")
@@ -584,11 +745,62 @@ def cmd_run(args) -> int:
     current = None
     failures = 0
     attempted = 0
+    control = Control(log_dir, path.stem)
+    if control.pause_request():
+        print("[campaign] removing a pause request left from an earlier run of this campaign")
+        control.remove(control.pause)
+    control.write(control.runner, {"pid": os.getpid(), "started": dt.datetime.now(dt.timezone.utc).isoformat()})
+
+    def pausable_sleep(seconds: float) -> bool:
+        """Sleep; True as soon as a pause is requested."""
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            if control.pause_request():
+                return True
+            time.sleep(min(PAUSE_POLL_SEC, max(0.0, end - time.monotonic())))
+        return bool(control.pause_request())
+
+    def wait_while_paused(log) -> None:
+        nonlocal current
+        request = control.pause_request()
+        if not request:
+            return
+        if current is not None:
+            current.stop()  # free the GPUs for whoever paused us
+            current = None
+        reservation.pause(request.get("by", ""), request.get("reason", ""))
+        print(f"[campaign] paused by {request.get('by')}: {request.get('reason') or 'no reason given'}; "
+              f"waiting for `pai-campaign resume {path}`")
+        log.write(json.dumps({"event": "paused", **request}) + "\n"); log.flush()
+        while control.pause_request():
+            time.sleep(PAUSE_POLL_SEC)
+        announced = False
+        while True:
+            busy = daq_busy(campaign, env)
+            if not busy:
+                break
+            if not announced:
+                print(f"[campaign] resume requested; waiting for {busy} to finish")
+                announced = True
+            time.sleep(PAUSE_POLL_SEC)
+        reservation.resume()
+        log.write(json.dumps({"event": "resumed", "at": dt.datetime.now(dt.timezone.utc).isoformat()}) + "\n")
+        log.flush()
+        if campaign["cooldown_sec"]:
+            print(f"[campaign] resumed; cooldown {campaign['cooldown_sec']} s before the next run")
+            if pausable_sleep(float(campaign["cooldown_sec"])):
+                wait_while_paused(log)
+
+    queue = list(plan)
     with open(log_path, "a") as log:
         try:
-            for i, run in enumerate(plan):
+            while queue:
+                run = queue.pop(0)
+                if control.pause_request():
+                    wait_while_paused(log)
                 attempted += 1
-                if i and not reservation.set(remaining_seconds(campaign, plan[i:]), reserved_gpus(campaign, plan)):
+                if attempted > 1 and not reservation.set(remaining_seconds(campaign, [run] + queue),
+                                                         reserved_gpus(campaign, plan)):
                     print("[campaign] lost the machine reservation; stopping")
                     failures += 1
                     break
@@ -642,6 +854,11 @@ def cmd_run(args) -> int:
                         if run.get("research"):
                             session = Session(campaign, run, log_dir)
                             run["_prepared_workload"] = session.workload()
+                    run["_pause_file"] = str(control.pause)
+                    end = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=float(run["workload_seconds"]))
+                           ).isoformat(timespec="seconds") if run.get("workload_seconds") else None
+                    control.write(control.current, {"name": run["name"], "expected_end": end,
+                                                    "started": dt.datetime.now(dt.timezone.utc).isoformat()})
                     rec = run_one(campaign, run, run_env, log)
                 except (RuntimeError, OSError, ValueError) as exc:
                     rec = {"name": run["name"], "exit": 1, "error": str(exc), "acquisition_status": "not_started"}
@@ -650,7 +867,15 @@ def cmd_run(args) -> int:
                 finally:
                     if session is not None: session.close()
                     run.pop("_prepared_workload", None)
+                    run.pop("_pause_file", None)
+                    control.remove(control.current)
                 done[run["name"]] = rec
+                if rec.get("stopped_for_pause"):
+                    # Not a failure: redo it from the start once the campaign resumes.
+                    attempted -= 1
+                    queue.insert(0, run)
+                    wait_while_paused(log)
+                    continue
                 if rec["exit"] != 0:
                     failures += 1
                     if rec["exit"] == 130 or campaign.get("stop_on_failure") or (
@@ -658,9 +883,10 @@ def cmd_run(args) -> int:
                     ):
                         print("[campaign] measurement or workload failed; stopping campaign")
                         break
-                if i < len(plan) - 1 and campaign["cooldown_sec"]:
+                if queue and campaign["cooldown_sec"]:
                     print(f"[campaign] cooldown {campaign['cooldown_sec']} s")
-                    time.sleep(float(campaign["cooldown_sec"]))
+                    if pausable_sleep(float(campaign["cooldown_sec"])):
+                        wait_while_paused(log)
         except KeyboardInterrupt:
             print("\n[campaign] interrupted; the current run was asked to stop. Rerun to resume.")
             failures += 1
@@ -668,6 +894,8 @@ def cmd_run(args) -> int:
             if current is not None:
                 current.stop()
             reservation.clear()
+            control.remove(control.runner)
+            control.remove(control.current)
     print(f"[campaign] done: {attempted - failures}/{attempted} attempted succeeded; {len(plan) - attempted} not attempted; log {log_path}")
     return 0 if failures == 0 else 2
 
@@ -690,12 +918,24 @@ def main(argv=None) -> int:
     r.add_argument("--log-dir", help="where the campaign log and server logs go (default: $PAI_CAMPAIGN_LOGS, "
                                      "else beside the campaign file if writable, else ~/.pai/campaigns)")
     r.set_defaults(func=cmd_run)
+    pz = sub.add_parser("pause", help="pause a running campaign after its current run (or --now)")
+    pz.add_argument("campaign", help="campaign .yaml/.json (the same file it was started with)")
+    pz.add_argument("--reason", help="shown by `pai status` and the login banner")
+    pz.add_argument("--now", action="store_true", help="stop the current run now (it is redone after resume)")
+    pz.add_argument("--yes", action="store_true", help="with --now: confirm losing the current run")
+    pz.add_argument("--log-dir", help="as for run")
+    pz.set_defaults(func=cmd_pause)
+    rz = sub.add_parser("resume", help="let a paused campaign continue")
+    rz.add_argument("campaign", help="campaign .yaml/.json")
+    rz.add_argument("--log-dir", help="as for run")
+    rz.set_defaults(func=cmd_resume)
     args = p.parse_args(argv)
     old_handlers = {}
     def interrupted(signum, frame):
         raise KeyboardInterrupt
+    import threading
     for name in ("SIGTERM", "SIGHUP"):
-        if hasattr(signal, name):
+        if hasattr(signal, name) and threading.current_thread() is threading.main_thread():
             sig = getattr(signal, name)
             old_handlers[sig] = signal.signal(sig, interrupted)
     try:

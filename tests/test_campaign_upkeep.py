@@ -245,3 +245,145 @@ def test_burn_calibration_campaign_parses():
     for run in camp["runs"]:
         assert "--gpus" not in c.pai_command(camp, run, ["x"])  # every DAQ channel is measured
         assert run["gpu_index"] == "0,1,2,3"
+
+
+# --------------------------------------------------------------------------- pause and resume
+
+def _pausable(tmp_path, monkeypatch, runs):
+    monkeypatch.delenv("PAI_CAMPAIGN_LOGS", raising=False)
+    monkeypatch.setattr(c, "PAUSE_POLL_SEC", 0.01)
+    path = _write(tmp_path, runs)
+    fake = FakePai()
+    monkeypatch.setattr(c.Reservation, "_pai", fake)
+    return path, fake
+
+
+def _later(seconds, fn):
+    import threading
+    timer = threading.Timer(seconds, fn)
+    timer.start()
+    return timer
+
+
+def test_pause_after_current_run_then_resume_when_daq_free(tmp_path, monkeypatch, capsys):
+    path, fake = _pausable(tmp_path, monkeypatch, [{"name": "a", "workload": "x"}, {"name": "b", "workload": "x"}])
+    busy = ["someone's short run", None]
+    monkeypatch.setattr(c, "daq_busy", lambda campaign, env: busy.pop(0) if busy else None)
+    seen, inner = [], _completed_run_one(tmp_path, [])
+
+    def run_one(campaign, run, env, log):
+        seen.append(run["name"])
+        if run["name"] == "a":  # someone pauses while the first run is going
+            assert c.main(["pause", str(path), "--reason", "short check"]) == 0
+            _later(0.2, lambda: c.main(["resume", str(path)]))
+        return inner(campaign, run, env, log)
+
+    monkeypatch.setattr(c, "run_one", run_one)
+    assert c.main(["run", str(path)]) == 0
+    assert seen == ["a", "b"]
+    actions = [call[0] for call in fake.calls]
+    assert actions.index("pause") < actions.index("resume") < len(actions) - 1
+    pause_call = next(call for call in fake.calls if call[0] == "pause")
+    assert "short check" in pause_call
+    out = capsys.readouterr().out
+    assert "will pause after" not in out or "a" in out
+    assert "paused by" in out and "waiting for someone's short run to finish" in out
+    events = [json.loads(line).get("event") for line in path.with_name("camp.log.jsonl").read_text().splitlines()]
+    assert events.count("paused") == 1 and events.count("resumed") == 1
+    control = c.Control(tmp_path, "camp")
+    assert not control.runner.exists() and not control.pause.exists()
+
+
+def test_pause_now_redoes_the_stopped_run(tmp_path, monkeypatch):
+    path, fake = _pausable(tmp_path, monkeypatch, [{"name": "a", "workload": "x"}, {"name": "b", "workload": "x"}])
+    monkeypatch.setattr(c, "daq_busy", lambda campaign, env: None)
+    seen, inner = [], _completed_run_one(tmp_path, [])
+
+    def run_one(campaign, run, env, log):
+        seen.append(run["name"])
+        if len(seen) == 1:
+            c.Control.write(c.Control(tmp_path, "camp").pause, {"by": "ian", "now": True, "reason": "urgent"})
+            _later(0.1, lambda: c.main(["resume", str(path)]))
+            rec = {"name": "a", "exit": 1, "stopped_for_pause": True, "acquisition_status": "error"}
+            log.write(json.dumps(rec) + "\n")
+            return rec
+        return inner(campaign, run, env, log)
+
+    monkeypatch.setattr(c, "run_one", run_one)
+    data = json.loads(path.read_text()); data["stop_on_failure"] = True; path.write_text(json.dumps(data))
+    assert c.main(["run", str(path)]) == 0  # the stopped run is not a failure
+    assert seen == ["a", "a", "b"]
+
+
+def test_pause_watcher_stops_the_run_on_now(tmp_path, monkeypatch):
+    import subprocess, sys, threading
+    monkeypatch.setattr(c, "PAUSE_POLL_SEC", 0.01)
+    pause = tmp_path / "camp.pause.json"
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], start_new_session=True)
+    flag, stop = {}, threading.Event()
+    watcher = threading.Thread(target=c._pause_watcher, args=(proc, pause, flag, stop))
+    watcher.start()
+    c.Control.write(pause, {"by": "ian", "now": False})  # an ordinary pause leaves the run alone
+    import time; time.sleep(0.1)
+    assert proc.poll() is None
+    c.Control.write(pause, {"by": "ian", "now": True})
+    assert proc.wait(timeout=5) != 0 and flag["stopped"]
+    stop.set(); watcher.join(1)
+
+
+def test_pause_command_checks_campaign_and_confirms_now(tmp_path, monkeypatch, capsys):
+    import datetime as dt, os
+    monkeypatch.delenv("PAI_CAMPAIGN_LOGS", raising=False)
+    path = _write(tmp_path, [{"name": "a", "workload": "x"}])
+    assert c.main(["pause", str(path)]) == 1
+    assert "not running" in capsys.readouterr().out
+    control = c.Control(tmp_path, "camp")
+    c.Control.write(control.runner, {"pid": os.getpid()})
+    started = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=5)).isoformat()
+    c.Control.write(control.current, {"name": "long_24h", "started": started, "expected_end": None})
+    assert c.main(["pause", str(path), "--now"]) == 1
+    out = capsys.readouterr().out
+    assert "long_24h after 5.0 h" in out and not control.pause.exists()
+    assert c.main(["pause", str(path), "--now", "--yes", "--reason", "urgent"]) == 0
+    assert c.Control.read(control.pause)["now"] is True
+    assert c.main(["resume", str(path)]) == 0 and not control.pause.exists()
+    assert c.main(["resume", str(path)]) == 1
+
+
+def test_pause_now_end_to_end_with_a_fake_pai(tmp_path, monkeypatch):
+    """Real run_one and watcher: a `pai` that sleeps is stopped by pause --now and redone."""
+    import os, stat, sys
+    monkeypatch.delenv("PAI_CAMPAIGN_LOGS", raising=False)
+    monkeypatch.setattr(c, "PAUSE_POLL_SEC", 0.02)
+    bin_dir = tmp_path / "bin"; bin_dir.mkdir()
+    attempts = tmp_path / "attempts"
+    fake = bin_dir / "pai"
+    fake.write_text(f"""#!{sys.executable}
+import json, os, pathlib, sys, time
+if sys.argv[1] != "hardware":
+    print("{{}}"); sys.exit(0)        # reserve / status --json
+n = len(list(pathlib.Path({str(attempts)!r}).glob("*"))) if pathlib.Path({str(attempts)!r}).exists() else 0
+pathlib.Path({str(attempts)!r}).mkdir(exist_ok=True); (pathlib.Path({str(attempts)!r}) / str(n)).touch()
+run = pathlib.Path({str(tmp_path)!r}) / f"run{{n}}"; run.mkdir()
+print(f"[INFO] Run directory: {{run}}", flush=True)
+if n == 0:
+    time.sleep(30)                        # the long run that gets paused
+(run / "manifest.json").write_text(json.dumps({{"status": "completed"}}))
+""")
+    fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    (tmp_path / "pipe").mkdir()
+    path = _write(tmp_path, [{"name": "a", "workload": "x"}], stop_on_failure=True)
+    control = c.Control(tmp_path, "camp")
+
+    def request_now():
+        while not control.current.exists():
+            import time; time.sleep(0.01)
+        c.Control.write(control.pause, {"by": "ian", "now": True})
+        _later(0.3, lambda: c.main(["resume", str(path)]))
+
+    _later(0.05, request_now)
+    assert c.main(["run", str(path)]) == 0
+    assert sorted(p.name for p in attempts.iterdir()) == ["0", "1"]
+    records = [json.loads(line) for line in path.with_name("camp.log.jsonl").read_text().splitlines()]
+    assert records[0]["stopped_for_pause"] and records[-1]["exit"] == 0
