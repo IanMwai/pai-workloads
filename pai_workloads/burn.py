@@ -206,6 +206,8 @@ def _load_device(torch, tensor, end, duty, period, stop):
     """Keep one device busy until ``end`` at ``duty`` (fraction of each period)."""
     a = tensor
     device = a.device
+    if hasattr(torch.cuda, "set_device"):
+        torch.cuda.set_device(device)  # each worker thread needs its card current for cuBLAS
     while time.monotonic() < end and not stop.is_set():
         cycle_start = time.monotonic()
         busy_until = min(end, cycle_start + duty * period) if duty < 1 else end
