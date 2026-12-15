@@ -6,9 +6,12 @@
 #     the other three stay flat; that checks the GPU-to-DAQ wiring map by
 #     measurement and shows any crosstalk. The DAQ-vs-NVML gap per card is the
 #     per-card PCIe-slot estimate (it differed by card on gamma, 37-52 W).
-#   - duty levels: 25/50/75/100% load in fp16 and fp32, so calibration has
+#   - duty levels: 10/25/50/100% load in fp16 and fp32, so calibration has
 #     points between idle and the 280 W cap (two points cannot tell a fixed
 #     offset from a proportional one) and fp16 and fp32 can differ below the cap.
+#     On GPU 0 (14 Dec) fp16 gave about 87, 105, 227 and 280 W: steady, but not
+#     linear in duty (the card changes clock state between 25% and 50%). 75%
+#     would sit next to 100%; the power-limit sweep covers the upper range.
 #   - power-limit sweep: full load under 160/200/240/280 W limits. Needs root
 #     or passwordless sudo for nvidia-smi; burn checks that before loading and
 #     restores every card's limit at the end. Without it, only this run fails.
@@ -29,12 +32,12 @@ runs:
   - name: g2_burn_duty_fp16
     gpu_index: "0,1,2,3"
     workload: /opt/vllm/bin/python -m pai_workloads.burn --pattern levels --devices 0,1,2,3
-      --levels 0.25,0.5,0.75,1 --hold 120 --gap 60 --lead-in 60 --dtype float16
+      --levels 0.1,0.25,0.5,1 --hold 120 --gap 60 --lead-in 60 --dtype float16
     workload_seconds: 720
   - name: g2_burn_duty_fp32
     gpu_index: "0,1,2,3"
     workload: /opt/vllm/bin/python -m pai_workloads.burn --pattern levels --devices 0,1,2,3
-      --levels 0.25,0.5,0.75,1 --hold 120 --gap 60 --lead-in 60 --dtype float32 --size 4096
+      --levels 0.1,0.25,0.5,1 --hold 120 --gap 60 --lead-in 60 --dtype float32 --size 4096
     workload_seconds: 720
   - name: g2_burn_powerlimit_fp16
     gpu_index: "0,1,2,3"
